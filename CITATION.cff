@@ -1,0 +1,84 @@
+cff-version: 1.2.0
+title: >-
+  Evaluating RAG and LLM Architectures for Evidence-Grounded
+  Healthcare AI — companion implementation
+message: >-
+  If you use this software, please cite both the software and the
+  conference paper it accompanies.
+type: software
+authors:
+  - given-names: Tanmay
+    family-names: Tyagi
+    email: e23cseu1448@bennett.edu.in
+    affiliation: >-
+      School of Computer Science and Technology, Bennett University,
+      Uttar Pradesh, India
+  - given-names: Ashok Kumar
+    family-names: Rai
+    email: ashokkumarrai@bennett.edu.in
+    affiliation: >-
+      School of Computer Science and Technology, Bennett University,
+      Uttar Pradesh, India
+  - given-names: Khushi
+    family-names: Saroha
+    email: e23cseu1446@bennett.edu.in
+    affiliation: >-
+      School of Computer Science and Technology, Bennett University,
+      Uttar Pradesh, India
+  - given-names: Rohan
+    family-names: Sharma
+    email: e23cseu1460@bennett.edu.in
+    affiliation: >-
+      School of Computer Science and Technology, Bennett University,
+      Uttar Pradesh, India
+  - given-names: Jallipalli
+    family-names: Pramod
+    email: e23cseu2325@bennett.edu.in
+    affiliation: >-
+      School of Computer Science and Technology, Bennett University,
+      Uttar Pradesh, India
+repository-code: >-
+  https://github.com/tanmaytyagii/RAG-vs-LLM-Healthcare-Research
+abstract: >-
+  Companion implementation for a comparative study of Retrieval-Augmented
+  Generation and standard Large Language Model architectures on healthcare
+  question answering. Provides a paired evaluation harness in which both
+  systems share one backbone model and are scored by identical code against
+  identical evidence, together with paired statistical analysis, run
+  manifests and a reproduction pipeline.
+keywords:
+  - retrieval-augmented generation
+  - large language models
+  - healthcare AI
+  - evaluation methodology
+  - reproducibility
+license: MIT
+version: 1.0.0
+# NOTE: no DOI is listed because none has been minted. See docs/RELEASE.md
+# before adding an `identifiers:` block.
+preferred-citation:
+  type: conference-paper
+  title: >-
+    Evaluating RAG and LLM Architectures for Evidence-Grounded Healthcare AI
+  authors:
+    - given-names: Tanmay
+      family-names: Tyagi
+      affiliation: Bennett University
+    - given-names: Ashok Kumar
+      family-names: Rai
+      affiliation: Bennett University
+    - given-names: Khushi
+      family-names: Saroha
+      affiliation: Bennett University
+    - given-names: Rohan
+      family-names: Sharma
+      affiliation: Bennett University
+    - given-names: Jallipalli
+      family-names: Pramod
+      affiliation: Bennett University
+  collection-title: >-
+    2026 International Conference on Intelligent and Smart Computing
+    (iSmartComp)
+  year: 2026
+  publisher:
+    name: IEEE

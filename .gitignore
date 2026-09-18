@@ -43,6 +43,24 @@ Thumbs.db
 # Large/uploaded source PDFs (keep the directory structure via README.md only)
 data/sample_medical_papers/*.pdf
 
-# Results (generated artifacts; uncomment to track in git if desired)
-# results/metrics.csv
-# results/plots/*.png
+# Run artifacts. Every real run writes results/runs/<run_id>/ and is NOT committed:
+# results in git must be publishable, reviewed artifacts, not incidental output.
+# results/synthetic_demo/ IS tracked, deliberately, as a labelled audit trail.
+# CI fails the build if anything else appears under results/.
+results/runs/
+
+# Corpus documents and their manifest. Rebuilt by scripts/fetch_corpus.py, which
+# records licences and SHA-256 checksums; article text is not redistributed here.
+data/sample_medical_papers/*.txt
+data/sample_medical_papers/corpus_manifest.json
+
+# Downloaded benchmarks (PubMedQA, MedQA). Fetched by scripts/download_dataset.py.
+data/benchmarks/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+coverage.xml

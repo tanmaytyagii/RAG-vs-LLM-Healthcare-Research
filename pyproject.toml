@@ -1,0 +1,116 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "healthcare-rag-research"
+version = "1.0.0"
+description = "Companion implementation for 'Evaluating RAG and LLM Architectures for Evidence-Grounded Healthcare AI' (iSmartComp 2026)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Tanmay Tyagi", email = "e23cseu1448@bennett.edu.in" },
+    { name = "Ashok Kumar Rai", email = "ashokkumarrai@bennett.edu.in" },
+    { name = "Khushi Saroha", email = "e23cseu1446@bennett.edu.in" },
+    { name = "Rohan Sharma", email = "e23cseu1460@bennett.edu.in" },
+    { name = "Jallipalli Pramod", email = "e23cseu2325@bennett.edu.in" },
+]
+keywords = ["retrieval-augmented-generation", "healthcare-ai", "llm-evaluation",
+            "clinical-nlp", "reproducibility"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+# Minimal set needed to score answers and run the statistics + test suite.
+# Deliberately excludes torch: the default backend is Ollama (an external server), so
+# most users never need a ~2.5 GB in-process inference stack. It lives in [local].
+dependencies = [
+    "numpy>=1.26,<3",
+    "pandas>=2.1,<3",
+    "scipy>=1.11,<2",
+    "requests>=2.31,<3",
+    "python-dotenv>=1.0,<2",
+]
+
+[project.optional-dependencies]
+# Retrieval: embeddings, vector store, document loading.
+core = [
+    "langchain-community>=0.3,<0.5",
+    "langchain-text-splitters>=0.3,<0.4",
+    "langchain-huggingface>=0.1,<0.4",
+    "sentence-transformers>=3.0,<6",
+    "faiss-cpu>=1.8,<2",
+    "pypdf>=4.2,<7",
+]
+# In-process generation via transformers. Only needed for LLM_BACKEND=local.
+local = [
+    "transformers>=4.44,<6",
+    "torch>=2.2",
+    "accelerate>=0.33",
+]
+# Streamlit app and figures.
+app = [
+    "streamlit>=1.37,<2",
+    "matplotlib>=3.8,<4",
+]
+# Benchmark downloads (MedQA via HuggingFace).
+benchmarks = [
+    "datasets>=2.20,<5",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=5.0",
+    "ruff>=0.6",
+]
+notebooks = [
+    "jupyter>=1.0",
+    "ipykernel>=6.29",
+]
+all = [
+    "healthcare-rag-research[core,app,benchmarks,dev,notebooks]",
+]
+
+[project.urls]
+Repository = "https://github.com/tanmaytyagii/RAG-vs-LLM-Healthcare-Research"
+Issues = "https://github.com/tanmaytyagii/RAG-vs-LLM-Healthcare-Research/issues"
+
+[tool.setuptools]
+# Flat module layout: the project is a set of top-level modules, not a package.
+py-modules = [
+    "config", "prompts", "logging_utils", "provenance", "file_utils",
+    "llm_baseline", "rag_pipeline", "evaluation", "stats_analysis",
+    "harness", "benchmarks", "visualize",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q --strict-markers"
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "C4"]
+ignore = [
+    "E501",    # line length is handled by the formatter
+    "B008",    # function calls in argument defaults (argparse/dataclass patterns)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+"notebooks/*" = ["E402"]
+"scripts/*" = ["E402"]   # sys.path setup must precede local imports
+
+[tool.coverage.run]
+source = ["."]
+omit = ["tests/*", "notebooks/*", "app.py", ".venv/*"]

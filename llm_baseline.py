@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Optional
 
 import requests
 
@@ -77,7 +76,7 @@ class BaselineLLM:
     retrieved context differs).
     """
 
-    def __init__(self, model_config: Optional[config.ModelConfig] = None) -> None:
+    def __init__(self, model_config: config.ModelConfig | None = None) -> None:
         self.cfg = model_config or config.MODEL_CONFIG
         logger.info(
             "Initialized BaselineLLM with backend=%s model_id=%s",
@@ -110,7 +109,7 @@ class BaselineLLM:
 
         start = time.perf_counter()
         try:
-            answer_text = self._dispatch(system_prompt, user_prompt)
+            answer_text = self.generate(system_prompt, user_prompt)
         except Exception as exc:  # noqa: BLE001 - we re-raise as a typed error
             logger.exception("Baseline LLM generation failed")
             raise LLMBackendError(str(exc)) from exc
@@ -133,10 +132,28 @@ class BaselineLLM:
             completion_tokens=completion_tokens,
         )
 
+    def generate(self, system_prompt: str, user_prompt: str) -> str:
+        """Generate raw text from the configured backend. **Public API.**
+
+        This is the supported entry point for any caller that needs to drive the
+        underlying model with its own prompts — the RAG pipeline's generation stage and
+        the LLM-as-judge in ``evaluation.py`` both use it. Those callers previously
+        reached into ``_dispatch``, a private method, which meant two modules depended on
+        an implementation detail that carried no compatibility guarantee.
+
+        Unlike :meth:`answer`, this method applies no prompt template and returns the
+        backend's text verbatim, so callers own their own prompting.
+
+        Raises:
+            LLMBackendError: If the configured backend is unknown or unreachable.
+        """
+        return self._dispatch(system_prompt, user_prompt)
+
     # ------------------------------------------------------------------ #
     # Backend dispatch
     # ------------------------------------------------------------------ #
     def _dispatch(self, system_prompt: str, user_prompt: str) -> str:
+        """Internal backend router. External callers should use :meth:`generate`."""
         if self.cfg.backend == "ollama":
             return self._call_ollama(system_prompt, user_prompt)
         if self.cfg.backend == "hf_inference":

@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install (base + dev only)
+        # Deliberately NOT installing [local]: torch is ~2.5 GB and the test suite
+        # mocks every model call. CI must never depend on a paid or external LLM API.
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Format check
+        run: ruff format --check .
+
+      - name: Run tests
+        # No API keys, no network access to any model provider. If a test ever needs
+        # one, that test is wrong.
+        env:
+          LLM_BACKEND: ollama
+          OLLAMA_BASE_URL: http://127.0.0.1:1   # unreachable on purpose
+        run: pytest tests/ -v --cov --cov-report=term-missing
+
+      - name: Verify no fabricated results are committed
+        # The audit's standing guarantee, enforced on every push: results/ must contain
+        # no committed metrics outside the quarantined synthetic_demo/ directory.
+        run: |
+          if git ls-files 'results/*' | grep -v '^results/synthetic_demo/' | grep -q .; then
+            echo "::error::Committed files found in results/ outside synthetic_demo/."
+            echo "Run artifacts are per-run and must not be committed. See docs/REPOSITORY_AUDIT.md."
+            git ls-files 'results/*' | grep -v '^results/synthetic_demo/'
+            exit 1
+          fi
+          echo "OK: results/ contains no committed run artifacts."
+
+  integrity:
+    name: Research-integrity checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - run: pip install -e '.[dev]'
+
+      # Layer 1 - cheap textual tripwires. Kept because they fail in under a second and
+      # name the mistake plainly, but they are NOT the guarantee: `else 0.720` is the
+      # same number and slips past a regex. Layers 2 and 3 are what actually hold.
+      - name: Tripwire - hardcoded metric fallbacks (textual)
+        run: |
+          if grep -nE 'else +0\.(72|88|27|09)' evaluation.py harness.py; then
+            echo "::error::Hardcoded metric fallback reintroduced in evaluation code."
+            exit 1
+          fi
+          echo "OK: no textually obvious metric fallbacks."
+
+      - name: Tripwire - private-API coupling (textual)
+        run: |
+          if grep -n '\._dispatch(' rag_pipeline.py evaluation.py harness.py app.py; then
+            echo "::error::Module reaches into BaselineLLM._dispatch; use generate()."
+            exit 1
+          fi
+          echo "OK: callers use the public generate() API."
+
+      # Layer 2 - AST checks. These compare parsed VALUES, so any spelling of 0.72 is
+      # caught, while the same digits inside a docstring are correctly ignored.
+      - name: AST research-integrity checks
+        run: python scripts/check_integrity.py
+
+      # Layer 3 - behavioural tests. The real guarantee: these fail if the properties
+      # stop holding, however the code was written. Verified by mutation testing -
+      # 17 reintroduced defects, 17 caught (docs/REPOSITORY_AUDIT.md section 8b).
+      - name: Integrity regression tests (behavioural)
+        run: |
+          pytest tests/test_evaluation.py::TestNoFabricatedFallbacks \
+                 tests/test_evaluation.py::TestFairBaselineTreatment \
+                 tests/test_harness.py::TestFairExecution \
+                 tests/test_run_isolation.py \
+                 tests/test_provenance.py::TestManifestRecordsActualConfig \
+                 tests/test_stats_analysis.py::TestDuplicatePairGuard \
+                 tests/test_stats_analysis.py::TestSmallSampleEffectSize \
+                 tests/test_integrity_check.py \
+                 tests/test_file_utils.py::TestPathTraversal -v

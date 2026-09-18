@@ -32,7 +32,6 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
 
 import config
 import prompts
@@ -56,7 +55,7 @@ class RetrievedChunk:
 
     text: str
     source: str
-    page: Optional[int]
+    page: int | None
     score: float
 
 
@@ -66,7 +65,7 @@ class RAGResponse:
 
     question: str
     answer: str
-    retrieved_chunks: List[RetrievedChunk] = field(default_factory=list)
+    retrieved_chunks: list[RetrievedChunk] = field(default_factory=list)
     latency_seconds: float = 0.0
     retrieval_latency_seconds: float = 0.0
     generation_latency_seconds: float = 0.0
@@ -78,7 +77,7 @@ class RAGResponse:
         return self.prompt_tokens + self.completion_tokens
 
     @property
-    def source_list(self) -> List[str]:
+    def source_list(self) -> list[str]:
         return [c.source for c in self.retrieved_chunks]
 
 
@@ -93,10 +92,10 @@ class RAGPipeline:
 
     def __init__(
         self,
-        chunking_config: Optional[config.ChunkingConfig] = None,
-        embedding_config: Optional[config.EmbeddingConfig] = None,
-        retrieval_config: Optional[config.RetrievalConfig] = None,
-        generator: Optional[BaselineLLM] = None,
+        chunking_config: config.ChunkingConfig | None = None,
+        embedding_config: config.EmbeddingConfig | None = None,
+        retrieval_config: config.RetrievalConfig | None = None,
+        generator: BaselineLLM | None = None,
     ) -> None:
         self.chunk_cfg = chunking_config or config.CHUNKING_CONFIG
         self.embed_cfg = embedding_config or config.EMBEDDING_CONFIG
@@ -145,49 +144,70 @@ class RAGPipeline:
     # ------------------------------------------------------------------ #
     # Stage 1-2: PDF ingestion + chunking
     # ------------------------------------------------------------------ #
-    def load_and_chunk_pdfs(self, pdf_paths: List[str]):
-        """Load PDFs and split them into overlapping text chunks.
+    def load_and_chunk_documents(self, doc_paths: list[str]):
+        """Load documents and split them into overlapping text chunks.
+
+        Accepts ``.pdf`` and ``.txt``. Plain text is supported because
+        ``scripts/fetch_corpus.py`` builds the reproducible corpus from PubMed Central
+        JATS XML, which yields text rather than PDFs; restricting ingestion to PDFs
+        would have left that corpus unusable.
 
         Args:
-            pdf_paths: Paths to PDF files on disk.
+            doc_paths: Paths to ``.pdf`` or ``.txt`` files on disk.
 
         Returns:
             List of LangChain Document objects (chunked).
 
         Raises:
-            IngestionError: If a PDF cannot be read or no text is extracted.
+            IngestionError: If a file is missing, unreadable, of an unsupported type,
+                or yields no extractable text.
         """
         try:
             from langchain_community.document_loaders import PyPDFLoader
+            from langchain_core.documents import Document
             from langchain_text_splitters import RecursiveCharacterTextSplitter
         except ImportError as exc:
             raise IngestionError(
-                "PDF ingestion requires `pip install langchain-community pypdf "
+                "Document ingestion requires `pip install langchain-community pypdf "
                 "langchain-text-splitters`."
             ) from exc
 
         documents = []
-        for pdf_path in pdf_paths:
-            path = Path(pdf_path)
+        for doc_path in doc_paths:
+            path = Path(doc_path)
             if not path.exists():
-                raise IngestionError(f"PDF not found: {pdf_path}")
-            try:
-                loader = PyPDFLoader(str(path))
-                docs = loader.load()
-            except Exception as exc:  # noqa: BLE001
-                raise IngestionError(f"Failed to load PDF {pdf_path}: {exc}") from exc
+                raise IngestionError(f"Document not found: {doc_path}")
+
+            suffix = path.suffix.lower()
+            if suffix == ".pdf":
+                try:
+                    docs = PyPDFLoader(str(path)).load()
+                except Exception as exc:  # noqa: BLE001
+                    raise IngestionError(f"Failed to load PDF {doc_path}: {exc}") from exc
+            elif suffix == ".txt":
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError as exc:
+                    raise IngestionError(f"Failed to read {doc_path}: {exc}") from exc
+                docs = (
+                    [Document(page_content=text, metadata={"page": None})] if text.strip() else []
+                )
+            else:
+                raise IngestionError(
+                    f"Unsupported document type {suffix!r} for {doc_path}. Supported: .pdf, .txt"
+                )
 
             if not docs:
-                logger.warning("No content extracted from %s", pdf_path)
+                logger.warning("No content extracted from %s", doc_path)
                 continue
 
             for d in docs:
                 d.metadata["source"] = path.name
             documents.extend(docs)
-            logger.info("Loaded %d page(s) from %s", len(docs), path.name)
+            logger.info("Loaded %d section(s) from %s", len(docs), path.name)
 
         if not documents:
-            raise IngestionError("No text could be extracted from the provided PDFs.")
+            raise IngestionError("No text could be extracted from the provided documents.")
 
         splitter = RecursiveCharacterTextSplitter(
             chunk_size=self.chunk_cfg.chunk_size,
@@ -222,7 +242,7 @@ class RAGPipeline:
         self._vectorstore = FAISS.from_documents(chunks, self.embeddings)
         logger.info("FAISS index built with %d vectors.", len(chunks))
 
-    def persist_vectorstore(self, directory: Optional[str] = None) -> None:
+    def persist_vectorstore(self, directory: str | None = None) -> None:
         """Save the FAISS index to disk for reuse across sessions."""
         if self._vectorstore is None:
             raise VectorStoreError("No vector store to persist; call build_vectorstore first.")
@@ -231,7 +251,7 @@ class RAGPipeline:
         self._vectorstore.save_local(str(target), index_name=self.retrieval_cfg.index_name)
         logger.info("Persisted FAISS index to %s", target)
 
-    def load_vectorstore(self, directory: Optional[str] = None) -> None:
+    def load_vectorstore(self, directory: str | None = None) -> None:
         """Load a previously persisted FAISS index from disk."""
         try:
             from langchain_community.vectorstores import FAISS
@@ -253,18 +273,26 @@ class RAGPipeline:
         )
         logger.info("Loaded FAISS index from %s", source)
 
-    def ingest_pdfs(self, pdf_paths: List[str], persist: bool = True) -> None:
-        """Convenience method: load, chunk, embed, index, and (optionally)
-        persist PDFs in a single call."""
-        chunks = self.load_and_chunk_pdfs(pdf_paths)
+    def load_and_chunk_pdfs(self, pdf_paths: list[str]):
+        """Deprecated alias for :meth:`load_and_chunk_documents`, kept so existing
+        notebooks and scripts continue to work."""
+        return self.load_and_chunk_documents(pdf_paths)
+
+    def ingest_documents(self, doc_paths: list[str], persist: bool = True) -> None:
+        """Load, chunk, embed, index and (optionally) persist documents in one call."""
+        chunks = self.load_and_chunk_documents(doc_paths)
         self.build_vectorstore(chunks)
         if persist:
             self.persist_vectorstore()
 
+    def ingest_pdfs(self, pdf_paths: list[str], persist: bool = True) -> None:
+        """Deprecated alias for :meth:`ingest_documents`."""
+        self.ingest_documents(pdf_paths, persist=persist)
+
     # ------------------------------------------------------------------ #
     # Stage 5: Semantic retrieval
     # ------------------------------------------------------------------ #
-    def retrieve(self, question: str, top_k: Optional[int] = None) -> List[RetrievedChunk]:
+    def retrieve(self, question: str, top_k: int | None = None) -> list[RetrievedChunk]:
         """Retrieve the top-k most relevant chunks for a question.
 
         Args:
@@ -299,10 +327,33 @@ class RAGPipeline:
         logger.info("Retrieved %d chunk(s) for query: %.60s...", len(retrieved), question)
         return retrieved
 
+    def retrieve_evidence(self, question: str) -> list[RetrievedChunk]:
+        """Retrieve the **evaluation evidence** for a question.
+
+        This is deliberately a separate method from :meth:`retrieve`, which supplies the
+        RAG arm's generation context. The evidence returned here is used only for
+        *scoring*, and it is scored against **both** arms' answers — the baseline LLM
+        never sees it while generating.
+
+        It pulls ``RetrievalConfig.evidence_top_k`` chunks (default 8) rather than the
+        generation ``top_k`` (default 4). Scoring the RAG arm against exactly the passages
+        that were pasted into its own prompt would largely measure prompt copying; drawing
+        evaluation evidence from a wider pool weakens that coupling. It does not remove it
+        — the generation context remains a subset of the evidence pool — and that residual
+        confound is stated plainly in ``docs/EVALUATION_PROTOCOL.md`` rather than hidden.
+
+        Args:
+            question: The question whose supporting evidence should be retrieved.
+
+        Returns:
+            Up to ``evidence_top_k`` chunks, most relevant first.
+        """
+        return self.retrieve(question, top_k=self.retrieval_cfg.evidence_top_k)
+
     # ------------------------------------------------------------------ #
     # Stage 6-7: Context injection + answer generation
     # ------------------------------------------------------------------ #
-    def answer(self, question: str, top_k: Optional[int] = None) -> RAGResponse:
+    def answer(self, question: str, top_k: int | None = None) -> RAGResponse:
         """Run the full retrieve -> inject -> generate pipeline for a question.
 
         Args:
@@ -330,7 +381,7 @@ class RAGPipeline:
 
         generation_start = time.perf_counter()
         try:
-            answer_text = self.generator._dispatch(system_prompt, user_prompt)
+            answer_text = self.generator.generate(system_prompt, user_prompt)
         except Exception as exc:  # noqa: BLE001
             logger.exception("RAG generation failed")
             raise LLMBackendError(str(exc)) from exc

@@ -19,7 +19,6 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-
 # --------------------------------------------------------------------------- #
 # Project paths
 # --------------------------------------------------------------------------- #
@@ -29,14 +28,33 @@ SAMPLE_PAPERS_DIR: Path = DATA_DIR / "sample_medical_papers"
 HEALTHCARE_DATASET_CSV: Path = DATA_DIR / "healthcare_dataset.csv"
 VECTORSTORE_DIR: Path = BASE_DIR / "vectorstore"
 RESULTS_DIR: Path = BASE_DIR / "results"
-PLOTS_DIR: Path = RESULTS_DIR / "plots"
-METRICS_CSV: Path = RESULTS_DIR / "metrics.csv"
-COMPARISON_REPORT_MD: Path = RESULTS_DIR / "comparison_report.md"
-EVALUATION_REPORT_MD: Path = RESULTS_DIR / "evaluation_report.md"
+# Every real evaluation run writes to results/runs/<run_id>/ so that runs cannot
+# contaminate one another. There is deliberately no shared, append-target metrics
+# file: the previous design appended to results/metrics.csv on every execution,
+# which silently mixed runs (and mixed synthetic smoke-test rows into committed
+# results). See docs/REPOSITORY_AUDIT.md.
+RUNS_DIR: Path = RESULTS_DIR / "runs"
+# Quarantined placeholder artifacts from before the audit. NOT experimental data.
+SYNTHETIC_DEMO_DIR: Path = RESULTS_DIR / "synthetic_demo"
 LOG_DIR: Path = BASE_DIR / "logs"
 
-for _dir in (DATA_DIR, SAMPLE_PAPERS_DIR, VECTORSTORE_DIR, RESULTS_DIR, PLOTS_DIR, LOG_DIR):
+for _dir in (DATA_DIR, SAMPLE_PAPERS_DIR, VECTORSTORE_DIR, RESULTS_DIR, RUNS_DIR, LOG_DIR):
     _dir.mkdir(parents=True, exist_ok=True)
+
+
+def run_paths(run_id: str) -> dict[str, Path]:
+    """Return the canonical artifact paths for a single run."""
+    base = RUNS_DIR / run_id
+    return {
+        "dir": base,
+        "manifest": base / "manifest.json",
+        "metrics_csv": base / "metrics.csv",
+        "summary_json": base / "summary.json",
+        "statistics_json": base / "statistics.json",
+        "comparison_report": base / "comparison_report.md",
+        "evaluation_report": base / "evaluation_report.md",
+        "plots": base / "plots",
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -77,9 +95,7 @@ class EmbeddingConfig:
     # SentenceTransformers / HuggingFace embedding model used to vectorize
     # chunks for FAISS indexing. PubMedBERT-style models are domain-tuned;
     # MiniLM is a fast general-purpose fallback for CPU-only environments.
-    model_name: str = os.getenv(
-        "EMBEDDING_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2"
-    )
+    model_name: str = os.getenv("EMBEDDING_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2")
     device: str = os.getenv("EMBEDDING_DEVICE", "cpu")
     normalize_embeddings: bool = True
 
@@ -90,16 +106,22 @@ class ChunkingConfig:
 
     chunk_size: int = int(os.getenv("CHUNK_SIZE", "800"))
     chunk_overlap: int = int(os.getenv("CHUNK_OVERLAP", "120"))
-    separators: tuple = field(
-        default_factory=lambda: ("\n\n", "\n", ". ", " ", "")
-    )
+    separators: tuple = field(default_factory=lambda: ("\n\n", "\n", ". ", " ", ""))
 
 
 @dataclass(frozen=True)
 class RetrievalConfig:
     """FAISS retrieval configuration."""
 
+    # Chunks injected into the RAG arm's generation prompt.
     top_k: int = int(os.getenv("RETRIEVAL_TOP_K", "4"))
+    # Chunks retrieved purely to *evaluate* an answer. Both arms are scored against
+    # this evidence set (see docs/EVALUATION_PROTOCOL.md). It is deliberately a
+    # separate, wider pool than `top_k`: scoring the RAG arm against exactly the text
+    # that was injected into its own prompt would measure prompt copying rather than
+    # grounding. Widening the evaluation pool reduces, but does not eliminate, that
+    # overlap — the residual confound is documented in the protocol.
+    evidence_top_k: int = int(os.getenv("EVIDENCE_TOP_K", "8"))
     score_threshold: float = float(os.getenv("RETRIEVAL_SCORE_THRESHOLD", "0.0"))
     index_name: str = "faiss_index"
 
@@ -128,7 +150,10 @@ class EvaluationConfig:
             "ignore your symptoms",
         )
     )
-    random_seed: int = 42
+    # Consumed by provenance.seed_everything(), which seeds random/numpy/torch and
+    # records the seed in every run manifest. Determinism is partial; see
+    # docs/REPRODUCIBILITY.md for exactly what a seed does and does not control.
+    random_seed: int = int(os.getenv("RANDOM_SEED", "42"))
 
 
 MODEL_CONFIG = ModelConfig()

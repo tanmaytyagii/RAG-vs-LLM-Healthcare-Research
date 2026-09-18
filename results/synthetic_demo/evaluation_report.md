@@ -1,3 +1,8 @@
+> # ⚠️ SYNTHETIC DEMO ARTIFACT — NOT AN EXPERIMENTAL RESULT
+> Every number below was computed from placeholder answer strings, not from a model run.
+> This file is retained only as a schema reference and audit trail. Do not cite it.
+> See [README.md](README.md).
+
 # Detailed Evaluation Report
 
 _Generated: 2026-06-21T20:05:12.090944+00:00_

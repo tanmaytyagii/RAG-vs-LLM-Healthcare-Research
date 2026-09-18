@@ -15,7 +15,6 @@ rag_pipeline.py / evaluation.py free of inline prompt strings.
 
 from __future__ import annotations
 
-
 # --------------------------------------------------------------------------- #
 # 1. Baseline LLM system prompt
 # --------------------------------------------------------------------------- #

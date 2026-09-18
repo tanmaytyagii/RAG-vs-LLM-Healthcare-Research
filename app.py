@@ -1,13 +1,24 @@
 """
 app.py
 ======
-Streamlit interface for the Healthcare RAG vs. LLM research project.
+Streamlit interface for exploring the two systems interactively.
 
-Pages:
-  1. Upload Medical PDFs   - ingest PDFs into the FAISS vector store
-  2. Ask Questions          - query either system independently
-  3. Compare LLM vs RAG     - side-by-side answer comparison
-  4. Evaluation Dashboard   - visualize aggregated metrics from results/
+**This app is an exploration tool, not the experiment.** Reportable numbers come from
+``scripts/reproduce.py``, which records a manifest, a seed and a full provenance trail.
+Anything computed here is a single ad-hoc observation and is labelled as such throughout
+the UI — the dashboard reads recorded runs but cannot create one.
+
+Changes made during the audit:
+
+- Uploads are sanitized and written to a private temporary directory (``file_utils``).
+  The previous code joined an attacker-controlled filename onto a hardcoded ``/tmp``.
+- The comparison page retrieves evidence once and scores **both** answers against it,
+  matching the offline protocol instead of contradicting it.
+- Metrics with no input render as "not measured" rather than as a plausible number. The
+  previous version called ``evaluate_*`` without a reference answer, which returned the
+  paper's own headline values (0.72 / 0.88) on every comparison.
+- The dashboard browses ``results/runs/<run_id>/`` instead of one shared CSV, and the
+  "save this comparison" button is gone: ad-hoc observations no longer enter the record.
 
 Run with:
     streamlit run app.py
@@ -15,26 +26,20 @@ Run with:
 
 from __future__ import annotations
 
-from pathlib import Path
+import json
 
 import pandas as pd
 import streamlit as st
 
 import config
+from file_utils import safe_join, temporary_upload_dir
 from logging_utils import get_logger
 
 logger = get_logger(__name__)
 
-st.set_page_config(
-    page_title="Healthcare RAG vs. LLM Research",
-    page_icon="🩺",
-    layout="wide",
-)
+st.set_page_config(page_title="Healthcare RAG vs. LLM Research", page_icon="🩺", layout="wide")
 
 
-# --------------------------------------------------------------------------- #
-# Cached resource loaders
-# --------------------------------------------------------------------------- #
 @st.cache_resource(show_spinner=False)
 def get_baseline_llm():
     from llm_baseline import BaselineLLM
@@ -50,96 +55,126 @@ def get_rag_pipeline():
 
 
 def vectorstore_exists() -> bool:
-    index_file = config.VECTORSTORE_DIR / f"{config.RETRIEVAL_CONFIG.index_name}.faiss"
-    return index_file.exists()
+    return (config.VECTORSTORE_DIR / f"{config.RETRIEVAL_CONFIG.index_name}.faiss").exists()
+
+
+def fmt_metric(value) -> str:
+    """Render a metric, making missingness visible rather than numeric."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return "not measured"
+    return f"{value:.3f}"
+
+
+def list_runs() -> list[str]:
+    if not config.RUNS_DIR.exists():
+        return []
+    return sorted(
+        (p.name for p in config.RUNS_DIR.iterdir() if p.is_dir() and (p / "metrics.csv").exists()),
+        reverse=True,
+    )
 
 
 # --------------------------------------------------------------------------- #
-# Sidebar navigation
+# Sidebar
 # --------------------------------------------------------------------------- #
 st.sidebar.title("🩺 Healthcare RAG Research")
-st.sidebar.caption(
-    "Evaluating RAG and LLM Architectures for Evidence-Grounded Healthcare AI"
-)
+st.sidebar.caption("Evaluating RAG and LLM Architectures for Evidence-Grounded Healthcare AI")
 page = st.sidebar.radio(
     "Navigate",
-    [
-        "📄 Upload Medical PDFs",
-        "❓ Ask Questions",
-        "⚖️ Compare LLM vs RAG",
-        "📊 Evaluation Dashboard",
-    ],
+    ["📄 Corpus", "❓ Ask Questions", "⚖️ Compare LLM vs RAG", "📊 Run Dashboard"],
 )
-
 st.sidebar.divider()
 st.sidebar.markdown(
     f"**Backend:** `{config.MODEL_CONFIG.backend}`  \n"
-    f"**Generator model:** `{config.MODEL_CONFIG.ollama_model_name if config.MODEL_CONFIG.backend == 'ollama' else config.MODEL_CONFIG.model_id}`  \n"
-    f"**Embedding model:** `{config.EMBEDDING_CONFIG.model_name}`  \n"
-    f"**Top-K retrieval:** `{config.RETRIEVAL_CONFIG.top_k}`"
+    f"**Generator:** `{config.MODEL_CONFIG.ollama_model_name if config.MODEL_CONFIG.backend == 'ollama' else config.MODEL_CONFIG.model_id}`  \n"
+    f"**Embeddings:** `{config.EMBEDDING_CONFIG.model_name}`  \n"
+    f"**Generation top-k:** `{config.RETRIEVAL_CONFIG.top_k}`  \n"
+    f"**Evidence top-k:** `{config.RETRIEVAL_CONFIG.evidence_top_k}`"
 )
-st.sidebar.caption(
-    "⚠️ This tool is for research purposes only and does not provide medical advice."
+st.sidebar.divider()
+st.sidebar.warning("Research tool only — not medical advice, and not a certified medical device.")
+st.sidebar.info(
+    "Numbers shown here are ad-hoc and are **not** recorded as results. "
+    "Use `python scripts/reproduce.py` for a run with a manifest."
 )
 
 
 # --------------------------------------------------------------------------- #
-# Page 1: Upload Medical PDFs
+# Page 1: Corpus
 # --------------------------------------------------------------------------- #
-if page == "📄 Upload Medical PDFs":
-    st.title("📄 Upload Medical PDFs")
+if page == "📄 Corpus":
+    st.title("📄 Corpus")
     st.write(
-        "Upload one or more medical/healthcare PDF documents (clinical guidelines, "
-        "research papers, drug information sheets) to build the RAG knowledge base."
+        "Upload medical documents to build the retrieval knowledge base, or build a "
+        "reproducible corpus from PubMed Central with "
+        "`python scripts/fetch_corpus.py --sample`."
     )
 
     uploaded_files = st.file_uploader(
-        "Choose PDF file(s)", type=["pdf"], accept_multiple_files=True
+        "Choose PDF or text file(s)", type=["pdf", "txt"], accept_multiple_files=True
+    )
+    keep_copy = st.checkbox(
+        f"Keep a copy in {config.SAMPLE_PAPERS_DIR.name}/",
+        value=True,
+        help="If unchecked, uploads are indexed from a temporary directory and then discarded.",
     )
 
-    col1, col2 = st.columns([1, 1])
-    with col1:
-        persist = st.checkbox("Persist FAISS index to disk", value=True)
-    with col2:
-        save_copy = st.checkbox(
-            "Save a copy to data/sample_medical_papers/", value=True
-        )
+    if st.button("🔄 Ingest", type="primary", disabled=not uploaded_files):
+        with temporary_upload_dir() as staging:
+            saved_paths = []
+            for uploaded in uploaded_files:
+                suffix = ".txt" if uploaded.name.lower().endswith(".txt") else ".pdf"
+                # Filename is untrusted: sanitize, then verify containment.
+                staged = safe_join(staging, uploaded.name, default_suffix=suffix)
+                staged.write_bytes(uploaded.getbuffer())
+                if keep_copy:
+                    destination = safe_join(
+                        config.SAMPLE_PAPERS_DIR, uploaded.name, default_suffix=suffix
+                    )
+                    destination.write_bytes(staged.read_bytes())
+                    saved_paths.append(str(destination))
+                else:
+                    saved_paths.append(str(staged))
+                if staged.name != uploaded.name:
+                    st.caption(f"`{uploaded.name}` was sanitized to `{staged.name}`.")
 
-    if st.button("🔄 Ingest PDFs", type="primary", disabled=not uploaded_files):
-        saved_paths = []
-        for uf in uploaded_files:
-            if save_copy:
-                target_path = config.SAMPLE_PAPERS_DIR / uf.name
-            else:
-                target_path = Path("/tmp") / uf.name
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            target_path.write_bytes(uf.getbuffer())
-            saved_paths.append(str(target_path))
-
-        with st.spinner(f"Ingesting {len(saved_paths)} PDF(s): chunking → embedding → FAISS indexing..."):
-            try:
-                rag = get_rag_pipeline()
-                rag.ingest_pdfs(saved_paths, persist=persist)
-                st.success(
-                    f"✅ Successfully ingested {len(saved_paths)} PDF(s) into the vector store."
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("PDF ingestion failed")
-                st.error(f"Ingestion failed: {exc}")
+            with st.spinner("Chunking → embedding → indexing…"):
+                try:
+                    get_rag_pipeline().ingest_documents(saved_paths, persist=True)
+                    st.success(f"Ingested {len(saved_paths)} document(s).")
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception("Ingestion failed")
+                    st.error(f"Ingestion failed: {exc}")
 
     st.divider()
-    st.subheader("Current Knowledge Base")
-    existing_pdfs = sorted(config.SAMPLE_PAPERS_DIR.glob("*.pdf"))
-    if existing_pdfs:
-        st.write(f"**{len(existing_pdfs)} PDF(s)** found in `data/sample_medical_papers/`:")
-        for p in existing_pdfs:
-            st.markdown(f"- `{p.name}`")
+    st.subheader("Current corpus")
+    documents = sorted(
+        [*config.SAMPLE_PAPERS_DIR.glob("*.pdf"), *config.SAMPLE_PAPERS_DIR.glob("*.txt")]
+    )
+    if documents:
+        st.write(f"**{len(documents)} document(s)**")
+        for path in documents:
+            st.markdown(f"- `{path.name}`")
     else:
-        st.info("No PDFs found yet. Upload documents above to get started.")
+        st.info("No documents yet. Upload above, or run `scripts/fetch_corpus.py --sample`.")
+
+    manifest_path = config.SAMPLE_PAPERS_DIR / "corpus_manifest.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        st.success(
+            f"Corpus manifest present: {manifest['n_documents']} document(s) with "
+            f"recorded licences and SHA-256 checksums."
+        )
+        with st.expander("View corpus provenance"):
+            st.dataframe(pd.DataFrame(manifest["documents"]), use_container_width=True)
+    elif documents:
+        st.warning(
+            "No `corpus_manifest.json`. Manually added documents carry no recorded "
+            "provenance, so runs using them cannot be fully traced."
+        )
 
     st.write(
-        f"**Vector store status:** "
-        f"{'✅ Index found on disk' if vectorstore_exists() else '⚠️ No persisted index yet'}"
+        f"**Vector store:** {'✅ index on disk' if vectorstore_exists() else '⚠️ not built yet'}"
     )
 
 
@@ -148,210 +183,264 @@ if page == "📄 Upload Medical PDFs":
 # --------------------------------------------------------------------------- #
 elif page == "❓ Ask Questions":
     st.title("❓ Ask a Healthcare Question")
-
     system_choice = st.radio(
-        "Choose system", ["Baseline LLM (no retrieval)", "RAG (retrieval-augmented)"], horizontal=True
+        "System",
+        ["Baseline LLM (no retrieval)", "RAG (retrieval-augmented)"],
+        horizontal=True,
     )
     question = st.text_area(
-        "Your question",
-        placeholder="e.g. What are the early warning signs of sepsis?",
-        height=100,
+        "Your question", height=100, placeholder="e.g. What are the early warning signs of sepsis?"
     )
 
     if st.button("🚀 Get Answer", type="primary", disabled=not question.strip()):
         from llm_baseline import LLMBackendError
 
         if system_choice.startswith("Baseline"):
-            with st.spinner("Generating answer with the baseline LLM..."):
+            with st.spinner("Generating…"):
                 try:
-                    llm = get_baseline_llm()
-                    result = llm.answer(question)
+                    result = get_baseline_llm().answer(question)
                     st.markdown("### Answer")
                     st.write(result.answer)
                     c1, c2, c3 = st.columns(3)
                     c1.metric("Latency", f"{result.latency_seconds:.2f}s")
                     c2.metric("Tokens (est.)", result.total_tokens)
-                    c3.metric("Retrieval used", "No")
+                    c3.metric("Retrieval", "none")
                 except LLMBackendError as exc:
                     st.error(f"LLM backend unavailable: {exc}")
+        elif not vectorstore_exists():
+            st.warning("No index found. Build the corpus first on the Corpus page.")
         else:
-            if not vectorstore_exists():
-                st.warning(
-                    "No FAISS index found. Please upload and ingest PDFs first on the "
-                    "'Upload Medical PDFs' page."
-                )
-            else:
-                with st.spinner("Retrieving context and generating grounded answer..."):
-                    try:
-                        rag = get_rag_pipeline()
-                        if rag._vectorstore is None:
-                            rag.load_vectorstore()
-                        result = rag.answer(question)
-                        st.markdown("### Answer")
-                        st.write(result.answer)
-                        c1, c2, c3 = st.columns(3)
-                        c1.metric("Latency", f"{result.latency_seconds:.2f}s")
-                        c2.metric("Tokens (est.)", result.total_tokens)
-                        c3.metric("Chunks retrieved", len(result.retrieved_chunks))
-
-                        with st.expander("📚 View retrieved sources"):
-                            for i, chunk in enumerate(result.retrieved_chunks, start=1):
-                                st.markdown(
-                                    f"**[Source {i}]** `{chunk.source}` "
-                                    f"(page {chunk.page}, score {chunk.score})"
-                                )
-                                st.caption(chunk.text[:400] + ("..." if len(chunk.text) > 400 else ""))
-                    except Exception as exc:  # noqa: BLE001
-                        logger.exception("RAG answer generation failed")
-                        st.error(f"RAG pipeline error: {exc}")
+            with st.spinner("Retrieving and generating…"):
+                try:
+                    rag = get_rag_pipeline()
+                    if rag._vectorstore is None:
+                        rag.load_vectorstore()
+                    result = rag.answer(question)
+                    st.markdown("### Answer")
+                    st.write(result.answer)
+                    c1, c2, c3 = st.columns(3)
+                    c1.metric("Latency", f"{result.latency_seconds:.2f}s")
+                    c2.metric("Tokens (est.)", result.total_tokens)
+                    c3.metric("Chunks retrieved", len(result.retrieved_chunks))
+                    with st.expander("📚 Retrieved sources"):
+                        for i, chunk in enumerate(result.retrieved_chunks, start=1):
+                            st.markdown(
+                                f"**[Source {i}]** `{chunk.source}` "
+                                f"(page {chunk.page}, score {chunk.score})"
+                            )
+                            st.caption(chunk.text[:400] + ("…" if len(chunk.text) > 400 else ""))
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception("RAG generation failed")
+                    st.error(f"RAG pipeline error: {exc}")
 
 
 # --------------------------------------------------------------------------- #
-# Page 3: Compare LLM vs RAG
+# Page 3: Compare
 # --------------------------------------------------------------------------- #
 elif page == "⚖️ Compare LLM vs RAG":
     st.title("⚖️ Compare LLM vs RAG")
-    st.write("Ask the same question to both systems side-by-side.")
+    st.caption(
+        "Both answers are scored against the **same** evidence, retrieved once for the "
+        "question. The baseline never sees that evidence while generating — this mirrors "
+        "the offline protocol in `docs/EVALUATION_PROTOCOL.md`."
+    )
 
     question = st.text_area(
-        "Question to compare",
-        placeholder="e.g. What is the first-line treatment for type 2 diabetes?",
+        "Question",
         height=100,
+        placeholder="e.g. What is the first-line treatment for type 2 diabetes?",
+    )
+    reference = st.text_input(
+        "Reference answer (optional)",
+        help="Without a reference, reference-based metrics are reported as "
+        "'not measured' — they are never estimated.",
     )
 
     if st.button("⚔️ Run Comparison", type="primary", disabled=not question.strip()):
+        from evaluation import score_answer
         from llm_baseline import LLMBackendError
 
+        if not vectorstore_exists():
+            st.warning("No index found; grounding metrics cannot be computed.")
+            evidence_texts: list[str] | None = None
+            rag = None
+        else:
+            rag = get_rag_pipeline()
+            if rag._vectorstore is None:
+                rag.load_vectorstore()
+            with st.spinner("Retrieving shared evaluation evidence…"):
+                evidence_texts = [c.text for c in rag.retrieve_evidence(question)]
+            st.caption(f"Retrieved {len(evidence_texts)} evidence chunk(s) for scoring both arms.")
+
         col_llm, col_rag = st.columns(2)
+        llm_score = rag_score = None
 
         with col_llm:
             st.subheader("🤖 Baseline LLM")
-            with st.spinner("Generating..."):
-                try:
-                    llm = get_baseline_llm()
-                    llm_result = llm.answer(question)
-                    st.write(llm_result.answer)
-                    st.caption(
-                        f"Latency: {llm_result.latency_seconds:.2f}s | "
-                        f"Tokens: {llm_result.total_tokens} | Retrieval: None"
-                    )
-                except LLMBackendError as exc:
-                    st.error(f"Unavailable: {exc}")
-                    llm_result = None
+            try:
+                llm_result = get_baseline_llm().answer(question)
+                st.write(llm_result.answer)
+                llm_score = score_answer(
+                    run_id="interactive",
+                    question_id="interactive",
+                    question=question,
+                    system="LLM",
+                    answer=llm_result.answer,
+                    evidence=evidence_texts,
+                    reference_answer=reference or None,
+                    latency_seconds=llm_result.latency_seconds,
+                    prompt_tokens=llm_result.prompt_tokens,
+                    completion_tokens=llm_result.completion_tokens,
+                )
+            except LLMBackendError as exc:
+                st.error(f"Unavailable: {exc}")
 
         with col_rag:
             st.subheader("📚 RAG System")
-            if not vectorstore_exists():
-                st.warning("No FAISS index found. Ingest PDFs first.")
-                rag_result = None
+            if rag is None:
+                st.warning("No index; RAG arm not run.")
             else:
-                with st.spinner("Retrieving + generating..."):
-                    try:
-                        rag = get_rag_pipeline()
-                        if rag._vectorstore is None:
-                            rag.load_vectorstore()
-                        rag_result = rag.answer(question)
-                        st.write(rag_result.answer)
-                        st.caption(
-                            f"Latency: {rag_result.latency_seconds:.2f}s | "
-                            f"Tokens: {rag_result.total_tokens} | "
-                            f"Sources: {', '.join(rag_result.source_list) or 'none'}"
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        logger.exception("RAG comparison failed")
-                        st.error(f"RAG error: {exc}")
-                        rag_result = None
+                try:
+                    rag_result = rag.answer(question)
+                    st.write(rag_result.answer)
+                    rag_score = score_answer(
+                        run_id="interactive",
+                        question_id="interactive",
+                        question=question,
+                        system="RAG",
+                        answer=rag_result.answer,
+                        evidence=evidence_texts,
+                        reference_answer=reference or None,
+                        retrieved_sources=rag_result.source_list,
+                        latency_seconds=rag_result.latency_seconds,
+                        prompt_tokens=rag_result.prompt_tokens,
+                        completion_tokens=rag_result.completion_tokens,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception("RAG comparison failed")
+                    st.error(f"RAG error: {exc}")
 
-        if llm_result and rag_result:
+        if llm_score and rag_score:
             st.divider()
-            st.subheader("📈 Quick Metrics")
-            from evaluation import evaluate_llm_response, evaluate_rag_response, save_metrics_csv
-
-            eval_llm = evaluate_llm_response(llm_result)
-            eval_rag = evaluate_rag_response(rag_result)
-
-            metric_df = pd.DataFrame(
-                [
-                    {
-                        "System": "LLM",
-                        "Faithfulness": eval_llm.faithfulness,
-                        "Hallucination Rate": eval_llm.hallucination_rate,
-                        "Clinical Safety": eval_llm.clinical_safety_score,
-                        "Latency (s)": eval_llm.latency_seconds,
-                        "Tokens": eval_llm.token_usage,
-                    },
-                    {
-                        "System": "RAG",
-                        "Faithfulness": eval_rag.faithfulness,
-                        "Hallucination Rate": eval_rag.hallucination_rate,
-                        "Clinical Safety": eval_rag.clinical_safety_score,
-                        "Latency (s)": eval_rag.latency_seconds,
-                        "Tokens": eval_rag.token_usage,
-                    },
-                ]
+            st.subheader("Single-question metrics")
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "System": s.system,
+                            "lexical_overlap_proxy": fmt_metric(s.lexical_overlap_proxy),
+                            "evidence_grounding_proxy": fmt_metric(s.evidence_grounding_proxy),
+                            "ungrounded_token_ratio": fmt_metric(s.ungrounded_token_ratio),
+                            "safety_keyword_proxy": fmt_metric(s.safety_keyword_proxy),
+                            "latency_s": fmt_metric(s.latency_seconds),
+                            "tokens": s.total_tokens,
+                        }
+                        for s in (llm_score, rag_score)
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
             )
-            st.dataframe(metric_df, use_container_width=True, hide_index=True)
-
-            if st.button("💾 Save this comparison to results/metrics.csv"):
-                save_metrics_csv([eval_llm, eval_rag])
-                st.success("Saved to results/metrics.csv")
+            st.info(
+                "**One question is not a result.** These values are not saved and support "
+                "no comparative claim. Metrics ending in `_proxy` measure surface overlap, "
+                "not correctness — see `docs/METRICS.md`."
+            )
 
 
 # --------------------------------------------------------------------------- #
-# Page 4: Evaluation Dashboard
+# Page 4: Run Dashboard
 # --------------------------------------------------------------------------- #
-elif page == "📊 Evaluation Dashboard":
-    st.title("📊 Evaluation Dashboard")
+elif page == "📊 Run Dashboard":
+    st.title("📊 Run Dashboard")
+    runs = list_runs()
 
-    if not config.METRICS_CSV.exists():
+    if not runs:
         st.info(
-            "No evaluation data yet. Run comparisons on the 'Compare LLM vs RAG' page "
-            "(and save them), or run `python evaluation.py` / the batch experiment "
-            "notebook to populate `results/metrics.csv`."
+            "No recorded runs yet.\n\n"
+            "Produce one with:\n\n"
+            "```bash\npython scripts/fetch_corpus.py --sample\n"
+            "python scripts/reproduce.py --check\npython scripts/reproduce.py\n```"
+        )
+        st.caption(
+            "This dashboard only reads runs created by the reproduction script, so every "
+            "number it displays has a manifest behind it."
         )
     else:
-        df = pd.read_csv(config.METRICS_CSV)
-        st.write(f"Loaded **{len(df)}** evaluation records from `results/metrics.csv`.")
+        run_id = st.selectbox("Run", runs)
+        paths = config.run_paths(run_id)
 
+        manifest_path = paths["manifest"]
+        if manifest_path.exists():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            st.subheader("Provenance")
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Questions", manifest.get("dataset_num_questions") or "—")
+            c2.metric("Seed", manifest.get("random_seed") or "—")
+            c3.metric("Backend", manifest.get("llm_backend") or "—")
+            c4.metric("Judge used", str(manifest.get("use_llm_judge")))
+            commit = manifest.get("git_commit")
+            st.caption(
+                f"commit `{(commit or 'not recorded')[:12]}`"
+                f"{' (dirty tree)' if manifest.get('git_dirty') else ''} · "
+                f"model `{manifest.get('llm_model')}` · "
+                f"embeddings `{manifest.get('embedding_model')}`"
+            )
+            for note in manifest.get("notes", []):
+                st.warning(note)
+            with st.expander("Full manifest"):
+                st.json(manifest)
+        else:
+            st.error("This run has no manifest.json; its provenance is unknown.")
+
+        frame = pd.read_csv(paths["metrics_csv"])
+        st.subheader(f"Metrics — {len(frame)} scored answer(s)")
         from evaluation import aggregate_by_system
 
-        agg = aggregate_by_system(df)
-        st.subheader("Aggregated Averages by System")
-        st.dataframe(agg, use_container_width=True)
-
-        st.subheader("Visual Comparisons")
-        tab1, tab2, tab3, tab4 = st.tabs(
-            ["Accuracy", "Hallucination", "Latency", "Clinical Safety"]
+        st.dataframe(aggregate_by_system(frame), use_container_width=True)
+        st.caption(
+            "`*__n` columns give the count behind each mean. A metric with n=0 was "
+            "not measured — it is not a zero."
         )
 
-        with tab1:
-            if "factual_accuracy" in agg.columns:
-                st.bar_chart(agg["factual_accuracy"])
-        with tab2:
-            if "hallucination_rate" in agg.columns:
-                st.bar_chart(agg["hallucination_rate"])
-        with tab3:
-            if "latency_seconds" in agg.columns:
-                st.bar_chart(agg["latency_seconds"])
-        with tab4:
-            if "clinical_safety_score" in agg.columns:
-                st.bar_chart(agg["clinical_safety_score"])
+        if paths["statistics_json"].exists():
+            st.subheader("Paired statistics")
+            stats_payload = json.loads(paths["statistics_json"].read_text(encoding="utf-8"))
+            rows = [
+                {
+                    "metric": c["metric"],
+                    "n": c["n_valid_pairs"],
+                    "mean_diff": c["mean_difference"],
+                    "ci": (
+                        f"[{c['ci_lower']:+.3f}, {c['ci_upper']:+.3f}]"
+                        if c["ci_lower"] is not None
+                        else "—"
+                    ),
+                    "wilcoxon_p": c["wilcoxon_p_value"],
+                    "cohens_dz": c["cohens_dz"],
+                    "underpowered": c["underpowered"],
+                }
+                for c in stats_payload["comparisons"]
+                if c["n_valid_pairs"] > 0
+            ]
+            if rows:
+                st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+            if any(r["underpowered"] for r in rows):
+                st.warning(
+                    "Some comparisons are underpowered: the sample is too small to detect "
+                    "a moderate effect reliably. Treat those as descriptive only."
+                )
 
-        st.divider()
-        st.subheader("Raw Records")
-        st.dataframe(df, use_container_width=True)
+        plots_dir = paths["plots"]
+        if plots_dir.exists():
+            charts = sorted(plots_dir.glob("*.png"))
+            if charts:
+                st.subheader("Figures")
+                for chunk_start in range(0, len(charts), 3):
+                    for column, chart in zip(
+                        st.columns(3), charts[chunk_start : chunk_start + 3], strict=False
+                    ):
+                        column.image(str(chart), caption=chart.stem, use_container_width=True)
 
-        st.subheader("📥 Export")
-        c1, c2 = st.columns(2)
-        with c1:
-            if st.button("Generate comparison_report.md"):
-                from evaluation import generate_comparison_report
-
-                path = generate_comparison_report(df)
-                st.success(f"Saved to {path}")
-        with c2:
-            if st.button("Generate evaluation_report.md"):
-                from evaluation import generate_evaluation_report
-
-                path = generate_evaluation_report(df)
-                st.success(f"Saved to {path}")
+        with st.expander("Raw rows"):
+            st.dataframe(frame, use_container_width=True)

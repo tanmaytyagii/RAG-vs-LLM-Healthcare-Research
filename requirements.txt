@@ -1,33 +1,34 @@
-# Core
-python-dotenv==1.0.1
-numpy==1.26.4
-pandas==2.2.2
-requests==2.32.3
+# Dependency source of truth is pyproject.toml. This file exists for tooling and
+# workflows that still expect a requirements.txt.
+#
+#   pip install -e '.[core]'        retrieval stack (recommended)
+#   pip install -e '.[dev]'         tests and lint
+#   pip install -e '.[app]'         Streamlit UI and figures
+#   pip install -e '.[local]'       in-process transformers/torch inference
+#   pip install -e '.[benchmarks]'  MedQA download support
+#
+# The pre-audit pins (langchain==0.2.16 with langchain-community==0.2.16) no longer
+# resolve against current releases; ranges are used instead and are exercised by CI
+# across Python 3.10-3.12.
 
-# LangChain ecosystem (RAG pipeline)
-langchain==0.2.16
-langchain-community==0.2.16
-langchain-text-splitters==0.2.4
-langchain-huggingface==0.0.3
+# Base — required for scoring, statistics and the test suite.
+numpy>=1.26,<3
+pandas>=2.1,<3
+scipy>=1.11,<2
+requests>=2.31,<3
+python-dotenv>=1.0,<2
 
-# Embeddings & vector search
-sentence-transformers==3.0.1
-faiss-cpu==1.8.0.post1
+# Retrieval stack — equivalent to the [core] extra.
+langchain-community>=0.3,<0.5
+langchain-text-splitters>=0.3,<0.4
+langchain-huggingface>=0.1,<0.4
+sentence-transformers>=3.0,<6
+faiss-cpu>=1.8,<2
+pypdf>=4.2,<7
 
-# PDF parsing
-pypdf==4.3.1
+# App and figures — equivalent to the [app] extra.
+streamlit>=1.37,<2
+matplotlib>=3.8,<4
 
-# Local/remote LLM inference
-# (transformers/torch are only required if MODEL_CONFIG.backend == "local")
-transformers==4.44.2
-torch==2.4.0
-accelerate==0.33.0
-
-# App & visualization
-streamlit==1.38.0
-matplotlib==3.9.2
-plotly==5.24.0
-
-# Notebooks
-jupyter==1.0.0
-ipykernel==6.29.5
+# NOTE: torch/transformers/accelerate are intentionally absent. They are only needed
+# for LLM_BACKEND=local and add ~2.5 GB. Install with: pip install -e '.[local]'
