@@ -40,6 +40,7 @@ from context_selection import answer_flags
 from evaluation import ScoredResponse, score_answer
 from llm_baseline import BaselineLLM, EmptyModelAnswer, LLMBackendError, MalformedModelResponse
 from logging_utils import get_logger
+from native_output import CONTRACTS, LABEL, SCHEMA, GenerationRequest, generation_request, parse
 from rag_pipeline import RAGPipeline, VectorStoreError
 from research import EXPERIMENTS, citation_resolution, retrieval_at_k, task_question
 from run_artifacts import RunArtifacts, utc_now
@@ -160,6 +161,7 @@ def run_paired_experiment(
     artifacts: RunArtifacts | None = None,
     judge: BaselineLLM | None = None,
     retain_inputs: bool = False,
+    native_contract: str = LABEL,
 ) -> ExperimentOutcome:
     """Execute both arms over ``items`` and score them against shared evidence.
 
@@ -185,6 +187,13 @@ def run_paired_experiment(
         raise ExperimentError("Each selected native-task question must have an official label")
     llm = llm or BaselineLLM()
     rag = rag or RAGPipeline(generator=llm)
+    if native_contract not in CONTRACTS or (native_contract != LABEL and task != "native"):
+        raise ExperimentError("Unsupported output contract for task")
+    if (
+        native_contract == SCHEMA
+        and getattr(getattr(llm, "cfg", None), "backend", None) != "ollama"
+    ):
+        raise ExperimentError("Schema output requires the Ollama backend")
     if experiment == "controlled" and getattr(llm, "cfg", None) != getattr(
         rag.generator, "cfg", None
     ):
@@ -242,7 +251,7 @@ def run_paired_experiment(
                     }
                 )
 
-        question = task_question(item, task)
+        question = task_question(item, task, native_contract)
         order = ("LLM", "RAG")
         if experiment != "legacy" and (question_position % 2 == alternate_order):
             order = order[::-1]
@@ -258,13 +267,27 @@ def run_paired_experiment(
                 artifacts.append("attempts", {**attempt, "status": "running"})
             stage = "generation"
             response = None
+            request = (
+                GenerationRequest(native_contract, item.allowed_labels, retain_inputs)
+                if task == "native"
+                else None
+            )
+            native_record: dict = {}
             try:
                 generator = llm if arm == "LLM" else rag
-                response = (
-                    generator.answer(question, controlled=True)
-                    if experiment == "controlled"
-                    else generator.answer(question)
-                )
+                with generation_request(request):
+                    response = (
+                        generator.answer(question, controlled=True)
+                        if experiment == "controlled"
+                        else generator.answer(question)
+                    )
+                if request is not None:
+                    validation, parsed = parse(response.answer, request.labels, native_contract)
+                    native_record = {
+                        "native_validation": validation,
+                        "parsed_label": parsed,
+                        "parser_version": native_contract,
+                    }
                 chunks = getattr(response, "retrieved_chunks", None)
                 usage = getattr(response, "usage", None) or {}
                 flags = answer_flags(
@@ -272,15 +295,19 @@ def run_paired_experiment(
                     expected_language=getattr(
                         getattr(llm, "cfg", None), "expected_answer_language", None
                     ),
-                    labels=item.allowed_labels if task == "native" else (),
+                    labels=(),
                     passage_count=len(chunks or ()),
                     finish_reason=usage.get("done_reason"),
                 )
+                if native_record.get("native_validation") in {"invalid", "abstained"}:
+                    flags.append("invalid_native_label")
                 if artifacts:
                     artifacts.append(
                         "raw_outputs",
                         {
                             **attempt,
+                            **native_record,
+                            **(request.artifact() if request else {}),
                             "answer": response.answer,
                             "raw_answer": (
                                 response.raw_answer
@@ -331,6 +358,7 @@ def run_paired_experiment(
                                 "reference_answer": item.reference_answer,
                                 "gold_facts": item.gold_facts,
                                 "native_label": item.native_label,
+                                "allowed_labels": item.allowed_labels,
                                 "answerable": item.answerable,
                                 "document_judgments": item.document_judgments,
                                 "passage_judgments": item.passage_judgments,
@@ -358,10 +386,16 @@ def run_paired_experiment(
                     use_llm_judge=use_llm_judge and experiment == "legacy",
                     judge=llm,
                     strict=strict,
-                    native_label=item.native_label if task == "native" else None,
+                    native_label=None,
                     answerable=item.answerable,
                     standardized_abstention=experiment == "controlled",
                 )
+                if request is not None:
+                    row.native_correctness = float(
+                        str(native_record["parsed_label"] or "").casefold()
+                        == str(item.native_label).casefold()
+                    )
+                    native_record["native_correct"] = row.native_correctness
                 usage = getattr(response, "usage", None) or {}
                 row.token_measurement = usage.get("token_measurement", "character_approximation")
                 if chunks is not None and experiment != "legacy":
@@ -396,15 +430,30 @@ def run_paired_experiment(
                     failed_stage,
                     type(exc).__name__,
                 )
+                if request is not None and isinstance(exc, EmptyModelAnswer):
+                    native_record = {
+                        "native_validation": "empty",
+                        "parsed_label": None,
+                        "parser_version": native_contract,
+                    }
                 if artifacts:
-                    if isinstance(exc, EmptyModelAnswer):
+                    provider = request.artifact() if request else {}
+                    if isinstance(exc, EmptyModelAnswer) or (provider and response is None):
                         artifacts.append(
                             "raw_outputs",
                             {
                                 **attempt,
-                                "answer": exc.raw_answer,
-                                "answer_flags": ["empty_answer"],
-                                "status": "no_answer",
+                                **native_record,
+                                **provider,
+                                "answer": exc.raw_answer
+                                if isinstance(exc, EmptyModelAnswer)
+                                else None,
+                                "answer_flags": ["empty_answer"]
+                                if isinstance(exc, EmptyModelAnswer)
+                                else [],
+                                "status": "no_answer"
+                                if isinstance(exc, EmptyModelAnswer)
+                                else "provider_schema",
                             },
                         )
                     for decision in getattr(exc, "context_decisions", ()):
@@ -413,6 +462,7 @@ def run_paired_experiment(
                         "attempts",
                         {
                             **attempt,
+                            **{k: v for k, v in native_record.items() if k != "native_correct"},
                             "ended_utc": utc_now(),
                             "status": "unscorable"
                             if stage == "scoring" or isinstance(exc, EmptyModelAnswer)
@@ -452,6 +502,7 @@ def run_paired_experiment(
                     "attempts",
                     {
                         **attempt,
+                        **native_record,
                         "ended_utc": utc_now(),
                         "status": "completed",
                         "answer_flags": flags,

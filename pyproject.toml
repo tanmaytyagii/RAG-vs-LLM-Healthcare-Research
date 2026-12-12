@@ -94,7 +94,7 @@ Issues = "https://github.com/tanmaytyagii/RAG-vs-LLM-Healthcare-Research/issues"
 py-modules = [
     "config", "prompts", "logging_utils", "provenance", "file_utils",
     "llm_baseline", "rag_pipeline", "evaluation", "stats_analysis",
-    "harness", "benchmarks", "visualize", "research", "run_artifacts", "corpus_preprocessing", "context_selection", "judge_evaluation", "annotations",
+    "harness", "benchmarks", "visualize", "research", "run_artifacts", "corpus_preprocessing", "context_selection", "judge_evaluation", "annotations", "native_output",
 ]
 
 [tool.pytest.ini_options]

@@ -21,6 +21,7 @@ import provenance
 from corpus_preprocessing import SECTION_TYPES
 from corpus_preprocessing import VERSION as PREPROCESSING_VERSION
 from llm_baseline import BaselineLLM, LLMBackendError
+from native_output import CONTRACTS, LABEL, SCHEMA, summarize
 from research import (
     EXPERIMENTS,
     PROTOCOL_VERSION,
@@ -168,6 +169,11 @@ def analyze(run_id: str, *, figures: bool, refresh: bool = False) -> None:
     completed = {key for key, event in latest.items() if event["status"] == "completed"}
     if len(observed) != len(set(observed)) or set(observed) != completed:
         raise ValueError("Metrics rows do not match completed attempts.")
+    if details.get("native_contract"):
+        if any(event["attempt"] != 1 for event in ledger):
+            raise ValueError("Native compliance requires a first-attempt-only ledger.")
+        native_summary = summarize(list(latest.values()))
+        atomic_json(paths["dir"] / "native_summary.json", native_summary)
     comparisons = compare_all_metrics(
         frame,
         seed=manifest.get("random_seed"),
@@ -206,6 +212,7 @@ def analyze(run_id: str, *, figures: bool, refresh: bool = False) -> None:
             "statistics.json",
             "comparison_report.md",
             "evaluation_report.md",
+            *(("native_summary.json",) if details.get("native_contract") else ()),
         ):
             checksums[name] = fingerprint(paths["dir"] / name)
         for path in paths["plots"].glob("*.png"):
@@ -224,6 +231,7 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--limit", type=int)
     cli.add_argument("--experiment", choices=EXPERIMENTS, default="practical")
     cli.add_argument("--task", choices=("open", "native"), default="open")
+    cli.add_argument("--native-contract", choices=CONTRACTS, default=LABEL)
     cli.add_argument("--seed", type=int)
     cli.add_argument("--no-thinking", action="store_true", help="Ask Ollama not to emit thinking")
     cli.add_argument("--output-dir", type=Path)
@@ -238,10 +246,12 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--context-tokenizer", type=Path)
     cli.add_argument("--expected-answer-language", choices=("en",))
     cli.add_argument(
-        "--run-kind", choices=("exploratory", "development", "post_hoc"), default="exploratory"
+        "--run-kind",
+        choices=("exploratory", "development", "post_hoc", "output_format"),
+        default="exploratory",
     )
     cli.add_argument("--development-plan", type=Path)
-    cli.add_argument("--ablation", choices=("A", "B", "C", "D"))
+    cli.add_argument("--ablation", choices=("A", "B", "C", "D", "L", "S"))
     cli.add_argument("--annotations", type=Path)
     cli.add_argument("--allow-supporting-overlap", action="store_true")
     cli.add_argument(
@@ -332,6 +342,10 @@ def execute(args: argparse.Namespace) -> int:
         raise PreflightError(
             "Native tasks require controlled mode and labels for all selected items."
         )
+    if args.native_contract == SCHEMA and (
+        args.task != "native" or config.MODEL_CONFIG.backend != "ollama"
+    ):
+        raise PreflightError("Schema output requires an Ollama controlled native task.")
     if args.judge and not args.judge_model:
         raise PreflightError("An independent --judge-model is required with --judge.")
     require_remote_consent(config.MODEL_CONFIG, args.allow_remote)
@@ -369,10 +383,13 @@ def execute(args: argparse.Namespace) -> int:
         raise PreflightError("Context budget must be at least 64 units.")
     if args.context_tokenizer and not args.context_token_budget:
         raise PreflightError("A context tokenizer requires a context budget.")
-    if args.run_kind == "development":
+    if args.run_kind in {"development", "output_format"}:
         if not args.development_plan or not args.ablation:
             raise PreflightError("Development runs require a frozen plan and ablation identifier.")
         plan = json.loads(args.development_plan.read_text(encoding="utf-8"))
+        contract_settings = (
+            {"native_contract": args.native_contract} if args.run_kind == "output_format" else {}
+        )
         if (
             plan["dataset_sha256"] != dataset_digest
             or plan["question_ids"] != selected
@@ -383,12 +400,13 @@ def execute(args: argparse.Namespace) -> int:
             or plan["experiment"] != args.experiment
             or plan["corpus_manifest_sha256"]
             != fingerprint(args.corpus_dir / "corpus_manifest.json")
-            or plan["configurations"][args.ablation]
+            or plan["configurations"].get(args.ablation)
             != {
                 "preprocessing": args.preprocessing,
                 "candidate_k": args.candidate_k,
                 "deduplicate": args.deduplicate_context,
                 "context_budget": args.context_token_budget,
+                **contract_settings,
             }
         ):
             raise PreflightError("Development run differs from the frozen plan.")
@@ -404,6 +422,10 @@ def execute(args: argparse.Namespace) -> int:
             "chunk_size": config.CHUNKING_CONFIG.chunk_size,
             "chunk_overlap": config.CHUNKING_CONFIG.chunk_overlap,
         }
+        if args.run_kind == "output_format":
+            settings_used.update(
+                top_p=settings.top_p, repetition_penalty=settings.repetition_penalty
+            )
         if (
             settings.backend != "ollama"
             or settings_used != plan["settings"]
@@ -449,6 +471,7 @@ def execute(args: argparse.Namespace) -> int:
         "protocol_version": PROTOCOL_VERSION,
         "experiment": args.experiment,
         "task": args.task,
+        "native_contract": args.native_contract if args.task == "native" else None,
         "dataset": args.dataset,
         "split": split,
         "fixture": args.test_fixture,
@@ -573,6 +596,7 @@ def execute(args: argparse.Namespace) -> int:
             judge=judge,
             use_llm_judge=bool(judge),
             retain_inputs=args.retain_inputs,
+            native_contract=args.native_contract,
         )
         manifest.details["failures"] = outcome.failures
         manifest.details["n_scored"] = len(outcome.results)

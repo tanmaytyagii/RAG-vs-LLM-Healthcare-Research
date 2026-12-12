@@ -34,6 +34,7 @@ import requests
 import config
 import prompts
 from logging_utils import get_logger
+from native_output import SCHEMA, active_request, schema
 from research import controlled_prompt, language_instruction, text_hash
 
 logger = get_logger(__name__)
@@ -265,6 +266,9 @@ class BaselineLLM:
                 "repeat_penalty": self.cfg.repetition_penalty,
             },
         }
+        request = active_request.get()
+        if request is not None and request.contract == SCHEMA:
+            payload["format"] = schema(request.labels)
         if self.cfg.ollama_think is not None:
             payload["think"] = self.cfg.ollama_think
         if self.cfg.seed is not None:
@@ -279,6 +283,8 @@ class BaselineLLM:
                 f"Original error: {exc}"
             ) from exc
         data = resp.json()
+        if request is not None and request.retain_provider:
+            request.provider = data
         usage = {
             key: data[key]
             for key in (
@@ -294,7 +300,11 @@ class BaselineLLM:
         if isinstance(data.get("done_reason"), str):
             usage["done_reason"] = data["done_reason"]
         _USAGE.set(usage)
-        return data.get("message", {}).get("content", "")
+        message = data["message"]
+        content = message["content"]
+        if not isinstance(content, str):
+            raise TypeError("Ollama message.content must be a string")
+        return content
 
     def _call_hf_inference(self, system_prompt: str, user_prompt: str) -> str:
         """Call a HuggingFace Inference Endpoint / Serverless API."""

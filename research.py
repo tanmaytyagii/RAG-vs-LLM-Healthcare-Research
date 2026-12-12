@@ -10,6 +10,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from native_output import LABEL, SCHEMA
+
 if TYPE_CHECKING:
     from harness import QuestionItem
 
@@ -22,7 +24,7 @@ CONTROLLED_SYSTEM = (
 )
 
 
-def task_question(item: QuestionItem, task: str) -> str:
+def task_question(item: QuestionItem, task: str, contract: str = LABEL) -> str:
     """Render public task input. The gold decision and reference fields are excluded."""
     if task == "open":
         return item.question
@@ -30,6 +32,12 @@ def task_question(item: QuestionItem, task: str) -> str:
         raise ValueError(f"No native label task for question {item.question_id}")
     options = "\n".join(f"{key}. {value}" for key, value in item.options.items())
     instruction = "Return only one label: " + ", ".join(item.allowed_labels) + "."
+    if contract == SCHEMA:
+        instruction = (
+            'Return only a JSON object with one "answer" field. Allowed labels: '
+            + ", ".join(item.allowed_labels)
+            + "."
+        )
     return "\n\n".join(part for part in (item.question, options, instruction) if part)
 
 

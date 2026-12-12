@@ -129,6 +129,7 @@ def read_jsonl(path: Path) -> list[dict]:
 def rescore(directory: Path) -> Path:
     """Rescore saved answers with local objective scorers and retain the original audit trail."""
     from evaluation import results_to_dataframe, score_answer
+    from native_output import LABEL, parse
     from research import citation_resolution, retrieval_at_k
 
     checksums = json.loads((directory / "artifact_checksums.json").read_text(encoding="utf-8"))
@@ -152,7 +153,7 @@ def rescore(directory: Path) -> Path:
     rows = []
     for raw in result_records:
         key = raw["question_id"], raw["arm"]
-        if key not in joined:
+        if key not in joined or not isinstance(raw["answer"], str):
             continue
         source = joined[key]
         row = score_answer(
@@ -167,6 +168,13 @@ def rescore(directory: Path) -> Path:
             answerable=source.get("answerable"),
             standardized_abstention=details["experiment"] == "controlled",
         )
+        if details["task"] == "native" and "native_contract" in details:
+            _, parsed = parse(
+                raw["answer"], tuple(source["allowed_labels"]), details["native_contract"] or LABEL
+            )
+            row.native_correctness = float(
+                (parsed or "").casefold() == source["native_label"].casefold()
+            )
         if key[1] == "RAG":
             passages = sorted(retrieved.get(key, ()), key=lambda record: record["rank"])
             row.citation_resolution = citation_resolution(row.answer, len(passages))
