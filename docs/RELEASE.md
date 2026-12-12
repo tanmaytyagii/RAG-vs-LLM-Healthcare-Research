@@ -102,3 +102,11 @@ silently changing a metric's definition invalidates that comparison. Renaming
 ## Unreleased upgrade review
 
 Review the [upgrade report](UPGRADE_REPORT.md), annotation and data rights, CI results on the actual pull request, and a genuine run before archival release. The paper DOI belongs to the publication citation. Mint a separate software DOI only through an authorized archival release.
+
+## Prepared release notes
+
+The first release candidate adds paired controlled and practical experiment modes, independent references, native benchmark scoring, durable attempt and prompt records, offline reproducibility, and safe FAISS index persistence. A two-question smoke test and five-question controlled pilot were run locally using real inference and embeddings. See the [final validation report](FINAL_VALIDATION_REPORT.md) for observed effects and limitations. Review licensing before distributing any generated or corpus content.
+
+Suggested GitHub description: Reproducible paired evaluation of retrieval-augmented and closed-book language models for healthcare question answering.
+
+Suggested topics: retrieval-augmented-generation, healthcare-ai, medical-question-answering, llm-evaluation, faiss, reproducible-research, research-software.

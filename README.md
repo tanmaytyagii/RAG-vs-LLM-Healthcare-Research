@@ -8,7 +8,7 @@ A research harness for paired healthcare question-answering experiments, retriev
 
 The paper synthesizes findings from 20 published studies. The software runs separate experiments and the paper's survey tables are outside its reproduction scope. Paper DOI `10.1109/iSmartComp69669.2026.11801337` was verified against IEEE-deposited Crossref metadata. The DOI redirects to IEEE Xplore. [DOI](https://doi.org/10.1109/iSmartComp69669.2026.11801337) · [IEEE Xplore](https://ieeexplore.ieee.org/document/11801337) · [Paper notes](docs/paper/README.md)
 
-The project ships no genuine experimental results. The historical files under [`results/synthetic_demo/`](results/synthetic_demo/README.md) contain labeled synthetic demonstration data retained for audit. The software has no assigned archival DOI.
+Two genuine local runs verified the pipeline. A five-question exploratory pilot observed lower lexical overlap and higher latency with RAG. The observations are limited to this sample and configuration. Raw outputs are retained locally outside version control. See the [validation report](docs/FINAL_VALIDATION_REPORT.md). The historical files under [`results/synthetic_demo/`](results/synthetic_demo/README.md) contain labeled synthetic demonstration data retained for audit. The software has no assigned archival DOI.
 
 ## Experimental design
 
@@ -62,7 +62,7 @@ streamlit run app.py
 
 The starter set is for smoke tests. For benchmark-native label scoring, supply a licensed local MedQA or PubMedQA file, select `--experiment controlled --task native`, and record `--split` and `--revision`. Native refers to answer format and labels. Input context and retrieval can differ from the upstream protocol. BioASQ supports open-ended evaluation from authorized local files. [Data card](docs/DATA_CARD.md)
 
-Each run stores status, attempts, provenance, answers, retrieval records, and reports where available. Use `--retain-inputs` only when licenses permit keeping the excerpts. [Human evaluation](docs/HUMAN_EVALUATION.md)
+The final offline suite passed 199 tests with 79% statement coverage on macOS arm64. Each run stores status, attempts, provenance, answers, retrieval records, and reports where available. Use `--retain-inputs` only when licenses permit keeping the excerpts. [Human evaluation](docs/HUMAN_EVALUATION.md)
 
 ## Project map and citation
 

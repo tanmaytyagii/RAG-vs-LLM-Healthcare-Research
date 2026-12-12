@@ -406,6 +406,12 @@ elif page == "📊 Run Dashboard":
             ledger = read_jsonl(paths["dir"] / "attempts.jsonl")
             latest = {(row["question_id"], row["arm"]): row for row in ledger}
             if latest:
+                failures = sum(
+                    row["status"] in {"failed", "unscorable", "aborted"} for row in latest.values()
+                )
+                st.caption(
+                    f"Attempts recorded: {len(latest)} · Failed, unscorable, or aborted: {failures}"
+                )
                 with st.expander("Attempt status by question and arm"):
                     st.dataframe(pd.DataFrame(latest.values()), hide_index=True)
             passages = read_jsonl(paths["dir"] / "retrieval_records.jsonl")
@@ -421,7 +427,8 @@ elif page == "📊 Run Dashboard":
             st.subheader("Provenance")
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("Questions", manifest.get("dataset_num_questions") or "—")
-            c2.metric("Seed", manifest.get("random_seed") or "—")
+            seed = manifest.get("random_seed")
+            c2.metric("Seed", seed if seed is not None else "—")
             c3.metric("Backend", manifest.get("llm_backend") or "—")
             c4.metric("Judge used", str(manifest.get("use_llm_judge")))
             commit = manifest.get("git_commit")

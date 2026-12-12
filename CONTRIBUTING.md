@@ -66,3 +66,5 @@ Contributions are accepted under the [MIT Licence](LICENSE).
 ## Current offline workflow
 
 Use `pip install -e '.[dev,integration]'` and run `make validate integrity smoke-test coverage`. Integration uses real FAISS and deterministic embeddings with synthetic fixtures, and blocks Python network access. Add a regression test for changed scientific assumptions. Document experiment mode, evidence roles, endpoint, denominator, and limitations alongside changes.
+
+Before release, review the [final validation report](docs/FINAL_VALIDATION_REPORT.md) and run GitHub Actions on the reviewed branch. Do not stage local corpora, model files, or generated run artifacts.

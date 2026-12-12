@@ -21,3 +21,5 @@ The implementation checks source IDs, normalized exact reference overlap and bou
 The proposed first formal analysis uses controlled MedQA English-source test questions and paired binary official-option correctness. A model format violation counts as incorrect. Infrastructure failures contribute no answer score and remain in the ledger and binary sensitivity bounds. PubMedQA native label scoring is available under the same strict answer convention. Upstream context-supplied PubMedQA is a distinct task outside this paired CLI.
 
 A confirmatory run requires an approved corpus, versioned dataset, sampling and missingness plan, a meaningful effect, and power planning before outcomes are observed. Starter and CLI runs are exploratory by default. [Statistics](STATISTICAL_ANALYSIS.md)
+
+The 2026 starter pilot followed the controlled, open-ended protocol with a frozen four-source corpus. No native accuracy, validated factual correctness, or clinical endpoint was measured. The [validation report](FINAL_VALIDATION_REPORT.md) records the complete paired observation counts. [Formal study proposal](FORMAL_STUDY_PLAN.md)
