@@ -571,13 +571,19 @@ class RAGPipeline:
     # Stage 6-7: Context injection + answer generation
     # ------------------------------------------------------------------ #
     def answer(
-        self, question: str, top_k: int | None = None, *, controlled: bool = False
+        self,
+        question: str,
+        top_k: int | None = None,
+        *,
+        controlled: bool = False,
+        retrieval_query: str | None = None,
     ) -> RAGResponse:
         """Run the full retrieve -> inject -> generate pipeline for a question.
 
         Args:
             question: The healthcare question posed by the user.
             top_k: Optional override for number of retrieved chunks.
+            retrieval_query: Public question text independent of prompt formatting.
 
         Returns:
             RAGResponse containing the answer, retrieved sources, latency
@@ -592,7 +598,10 @@ class RAGPipeline:
         try:
             k = top_k or self.retrieval_cfg.top_k
             self._retrieval_timings.set(None)
-            candidates = self.retrieve(question, top_k=max(k, self.retrieval_cfg.candidate_k or k))
+            candidates = self.retrieve(
+                retrieval_query if retrieval_query is not None else question,
+                top_k=max(k, self.retrieval_cfg.candidate_k or k),
+            )
             selected_at = time.perf_counter()
             retrieved_chunks, decisions, context_units = select_context(
                 candidates,

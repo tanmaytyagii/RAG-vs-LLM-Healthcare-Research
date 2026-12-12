@@ -472,6 +472,7 @@ def execute(args: argparse.Namespace) -> int:
         "experiment": args.experiment,
         "task": args.task,
         "native_contract": args.native_contract if args.task == "native" else None,
+        "retrieval_query_policy": "question-text-v1" if args.task == "native" else "rendered-task",
         "dataset": args.dataset,
         "split": split,
         "fixture": args.test_fixture,

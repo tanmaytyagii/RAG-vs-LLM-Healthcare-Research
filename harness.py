@@ -276,11 +276,14 @@ def run_paired_experiment(
             try:
                 generator = llm if arm == "LLM" else rag
                 with generation_request(request):
-                    response = (
-                        generator.answer(question, controlled=True)
-                        if experiment == "controlled"
-                        else generator.answer(question)
-                    )
+                    if arm == "RAG" and request is not None:
+                        response = rag.answer(
+                            question, controlled=True, retrieval_query=item.question
+                        )
+                    elif experiment == "controlled":
+                        response = generator.answer(question, controlled=True)
+                    else:
+                        response = generator.answer(question)
                 if request is not None:
                     validation, parsed = parse(response.answer, request.labels, native_contract)
                     native_record = {
