@@ -16,3 +16,7 @@
 | Token usage | Provider counts when both are reported, otherwise a labeled character approximation. | Provider and estimate records should be contextualized before aggregation. Raw Ollama durations are nanoseconds. |
 
 Unavailable values remain missing. Include available-case counts, paired counts, exclusions, and measurement basis when reporting. Peak memory and billed cost are unavailable without additional instrumentation.
+
+## Native output reliability
+
+First-attempt execution, contract compliance, coverage, strict correctness and valid-only correctness are reported as separate numerator/denominator pairs. The [native output specification](NATIVE_OUTPUT.md) defines the input, counts, missingness and interpretation. Invalid formats are observable scored zeros under strict label correctness. Empty answers and infrastructure failures remain unscorable.

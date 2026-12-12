@@ -14,31 +14,6 @@ authors:
     affiliation: >-
       School of Computer Science and Technology, Bennett University,
       Uttar Pradesh, India
-  - given-names: Ashok Kumar
-    family-names: Rai
-    email: ashokkumarrai@bennett.edu.in
-    affiliation: >-
-      School of Computer Science and Technology, Bennett University,
-      Uttar Pradesh, India
-  - given-names: Khushi
-    orcid: https://orcid.org/0009-0008-3915-7466
-    family-names: Saroha
-    email: e23cseu1446@bennett.edu.in
-    affiliation: >-
-      School of Computer Science and Technology, Bennett University,
-      Uttar Pradesh, India
-  - given-names: Rohan
-    family-names: Sharma
-    email: e23cseu1460@bennett.edu.in
-    affiliation: >-
-      School of Computer Science and Technology, Bennett University,
-      Uttar Pradesh, India
-  - given-names: Jallipalli
-    family-names: Pramod
-    email: e23cseu2325@bennett.edu.in
-    affiliation: >-
-      School of Computer Science and Technology, Bennett University,
-      Uttar Pradesh, India
 repository-code: >-
   https://github.com/tanmaytyagii/RAG-vs-LLM-Healthcare-Research
 abstract: >-
@@ -55,7 +30,7 @@ keywords:
   - evaluation methodology
   - reproducibility
 license: MIT
-version: 1.0.0
+version: 2.0.0
 # A software DOI is pending a reviewed archival release.
 preferred-citation:
   type: conference-paper

@@ -34,6 +34,7 @@ import streamlit as st
 import config
 from file_utils import safe_join, temporary_upload_dir
 from logging_utils import get_logger
+from research import fingerprint
 
 logger = get_logger(__name__)
 
@@ -426,6 +427,8 @@ elif page == "📊 Run Dashboard":
                         "question_id",
                         "arm",
                         "answer_flags",
+                        "native_validation",
+                        "parsed_label",
                         "context_units",
                         "context_unit",
                         "stage_timings",
@@ -448,9 +451,64 @@ elif page == "📊 Run Dashboard":
         if manifest_path.exists():
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             details = manifest.get("details", {})
-            st.caption(
-                f"Run category: {details.get('run_kind', 'historical')} · Ablation: {details.get('ablation') or '—'}"
-            )
+            category = {
+                "development": "Development ablation",
+                "output_format": "Output-contract development",
+                "exploratory": "Exploratory",
+                "post_hoc": "Post hoc",
+                "confirmatory": "Confirmatory",
+            }.get(details.get("run_kind"), "Historical pilot / validation")
+            if details.get("run_kind") == "output_format" and not details.get(
+                "retrieval_query_policy"
+            ):
+                category = "Output-contract development · Preliminary mixed retrieval queries"
+            st.caption(f"{category} · Configuration {details.get('ablation') or '—'}")
+            if policy := details.get("preprocessing_policy"):
+                st.caption(
+                    f"Preprocessing: {policy.get('mode')} · Top-k: {details.get('retrieval_k')}"
+                )
+                st.json(details.get("context_policy", {}), expanded=False)
+            native_path = paths["dir"] / "native_summary.json"
+            checksums_path = paths["dir"] / "artifact_checksums.json"
+            if details.get("native_contract") and native_path.exists() and checksums_path.exists():
+                checksums = json.loads(checksums_path.read_text(encoding="utf-8"))
+                if native_path.is_symlink() or checksums.get(native_path.name) != fingerprint(
+                    native_path
+                ):
+                    st.warning("Native output summary failed checksum verification.")
+                else:
+                    native_summary = json.loads(native_path.read_text(encoding="utf-8"))
+                    columns = {
+                        "first_attempt_execution_success": "Execution",
+                        "first_attempt_format_compliance": "Valid format",
+                        "strict_native_correctness": "Strict correctness",
+                        "conditional_correctness": "Correct among valid",
+                        "valid_answer_coverage": "Valid answer coverage",
+                    }
+                    st.subheader(f"Native outcomes · {details['native_contract']}")
+                    st.dataframe(
+                        pd.DataFrame(
+                            [
+                                {
+                                    "Arm": arm,
+                                    "Selected": values["selected"],
+                                    **{
+                                        label: f"{values[key][0]}/{values[key][1]}"
+                                        for key, label in columns.items()
+                                    },
+                                    "Invalid": values["invalid_outputs"],
+                                    "Abstentions": values["abstentions"],
+                                    "Infrastructure failures": values["infrastructure_failures"],
+                                    "Unscorable": values["unscorable"],
+                                }
+                                for arm, values in native_summary.items()
+                            ]
+                        ),
+                        hide_index=True,
+                    )
+                    st.caption(
+                        "Each cell shows numerator/denominator. A zero denominator means the rate is undefined."
+                    )
             if preprocessing := details.get("corpus_preprocessing"):
                 with st.expander("Corpus preprocessing and excluded sections"):
                     st.dataframe(pd.DataFrame(preprocessing), hide_index=True)

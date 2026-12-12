@@ -25,3 +25,7 @@ A confirmatory run requires an approved corpus, versioned dataset, sampling and 
 The 2026 starter pilot followed the controlled, open-ended protocol with a frozen four-source corpus. No native accuracy, validated factual correctness, or clinical endpoint was measured. The [validation report](FINAL_VALIDATION_REPORT.md) records the complete paired observation counts. [Formal study proposal](FORMAL_STUDY_PLAN.md)
 
 Post-pilot development runs require a frozen plan hash, question IDs, dataset identity and checksum, corpus manifest, and named ablation. Both controlled arms share the optional English instruction. A completed output with an invalid single-label format is incorrect under the prespecified native policy. The numerical result does not adjudicate any clinical proposition. [Development ablation](DEVELOPMENT_ABLATION_REPORT.md)
+
+## Native response contracts in 2.0
+
+The same versioned [native contract](NATIVE_OUTPUT.md) applies to both controlled arms. Only RAG receives passages, and the retrieval query is the public question text without answer-format instructions. A new contract version requires a separately identified configuration, with first-attempt execution, compliance and scoring denominators reported separately.

@@ -169,6 +169,7 @@ def analyze(run_id: str, *, figures: bool, refresh: bool = False) -> None:
     completed = {key for key, event in latest.items() if event["status"] == "completed"}
     if len(observed) != len(set(observed)) or set(observed) != completed:
         raise ValueError("Metrics rows do not match completed attempts.")
+    native_summary = None
     if details.get("native_contract"):
         if any(event["attempt"] != 1 for event in ledger):
             raise ValueError("Native compliance requires a first-attempt-only ledger.")
@@ -198,6 +199,20 @@ def analyze(run_id: str, *, figures: bool, refresh: bool = False) -> None:
         stream.write(f"Selected questions: {len(question_ids or ())}\n\n")
         for key, count in sorted(counts.items()):
             stream.write(f"- {key}: {count}\n")
+        if native_summary:
+            stream.write("\n## Native first-attempt outcomes\n\n")
+            for arm, summary in native_summary.items():
+                stream.write(f"### {arm}\n\n")
+                for key, value in summary.items():
+                    if key in {"selected", "validation_counts"}:
+                        continue
+                    count = (
+                        f"{value[0]}/{value[1]}" + (" (undefined)" if not value[1] else "")
+                        if isinstance(value, list)
+                        else str(value)
+                    )
+                    stream.write(f"- {key.replace('_', ' ')} — {count}\n")
+                stream.write("\n")
         stream.write("\n" + format_statistics_markdown(comparisons))
     if figures and not frame.empty:
         try:
@@ -257,7 +272,7 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument(
         "--retain-inputs",
         action="store_true",
-        help="Retain reference inputs and passage text only with rights to store them",
+        help="Retain prompts, scoring inputs, passage text, and native Ollama provider data when permitted",
     )
     cli.add_argument("--judge", action="store_true")
     cli.add_argument("--judge-model")

@@ -89,14 +89,14 @@ clean: ## Remove caches and build artifacts (never touches results/runs/)
 	rm -rf .pytest_cache .ruff_cache .coverage htmlcov build dist
 
 docker-build: ## Build the Docker image
-	docker build -t healthcare-rag-research:1.0.0 .
+	docker build -t healthcare-rag-research:2.0.0 .
 
 docker-run: ## Open a shell in the image with results/ and data/ mounted
 	docker run --rm -it \
 		-v "$(PWD)/results:/app/results" \
 		-v "$(PWD)/data:/app/data" \
 		-e OLLAMA_BASE_URL=http://host.docker.internal:11434 \
-		healthcare-rag-research:1.0.0 bash
+		healthcare-rag-research:2.0.0 bash
 
 .PHONY: coverage integrity validate smoke-test report
 
@@ -118,4 +118,4 @@ report: ## Regenerate a saved run report with RUN_ID=...
 .PHONY: typecheck
 
 typecheck: ## Type-check the protocol and artifact modules (requires mypy)
-	$(PY) -m mypy --follow-imports=skip --ignore-missing-imports --check-untyped-defs 		research.py run_artifacts.py annotations.py judge_evaluation.py
+	$(PY) -m mypy --follow-imports=skip --ignore-missing-imports --check-untyped-defs 		research.py run_artifacts.py annotations.py judge_evaluation.py native_output.py

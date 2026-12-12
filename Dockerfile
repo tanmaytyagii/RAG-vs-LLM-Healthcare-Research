@@ -8,22 +8,22 @@
 # this (see docs/REPRODUCIBILITY.md).
 #
 # Build:
-#   docker build -t healthcare-rag-research:1.0.0 .
+#   docker build -t healthcare-rag-research:2.0.0 .
 #
 # Run the test suite (needs no network and no credentials):
-#   docker run --rm healthcare-rag-research:1.0.0 pytest tests/ -v
+#   docker run --rm healthcare-rag-research:2.0.0 pytest tests/ -v
 #
 # Validate the environment against a host-side Ollama:
 #   docker run --rm -e OLLAMA_BASE_URL=http://host.docker.internal:11434 \
-#       healthcare-rag-research:1.0.0 python scripts/reproduce.py --check
+#       healthcare-rag-research:2.0.0 python scripts/reproduce.py --check
 #
 # Full run, persisting results to the host:
 #   docker run --rm -v "$PWD/results:/app/results" -v "$PWD/data:/app/data" \
 #       -e OLLAMA_BASE_URL=http://host.docker.internal:11434 \
-#       healthcare-rag-research:1.0.0 python scripts/reproduce.py
+#       healthcare-rag-research:2.0.0 python scripts/reproduce.py
 #
 # Streamlit app:
-#   docker run --rm -p 8501:8501 healthcare-rag-research:1.0.0 \
+#   docker run --rm -p 8501:8501 healthcare-rag-research:2.0.0 \
 #       streamlit run app.py --server.address=0.0.0.0
 
 FROM python:3.11-slim-bookworm

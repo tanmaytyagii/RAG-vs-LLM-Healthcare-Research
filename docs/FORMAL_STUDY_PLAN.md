@@ -15,3 +15,9 @@ For complete pairs, report absolute accuracy difference in percentage points, di
 A **5 percentage-point** absolute difference is the proposed minimum meaningful effect. With two-sided alpha 0.05, 80% power, assumed 0.20 discordance, and independent pairs, the exact McNemar planning function first crosses 0.80 at 658 usable pairs. With 10% unusable pairs, plan 732 attempted questions. Discordance assumptions of 0.15 and 0.25 require 498 and 817 usable pairs, or 554 and 908 attempted with the same allowance.
 
 These are prospective assumptions, not estimates from the starter pilot. Confirm discordance, clustering, eligibility, and budget before freezing sample size. The formal study has not been run.
+
+## Readiness gates for the proposed MedQA study
+
+The source repository was independently located at revision [27b02f66aac217933c9648a06f82e9f720377925](https://github.com/jind11/MedQA/commit/27b02f66aac217933c9648a06f82e9f720377925). That identifies source documentation. The actual authorized dataset export and corpus have yet to be selected and hashed. The [mirror dataset card](https://huggingface.co/datasets/bigbio/med_qa) lists the data license as unknown and shows option identifiers and `answer_idx`. Verify the exact authorized archive, split, options and labels before enrollment.
+
+Before opening the confirmatory test set, verify `schema-v1` with the chosen model and exact MedQA option vocabulary on a separate authorized development split. Declare a compliance criterion, seed, sampling unit, corpus release and failure-handling plan. Freeze the contract selection before confirmatory generation. If structured output is adopted, score its parsed official option and retain the same missingness policy. PubMedQA development compliance does not establish MedQA reliability.

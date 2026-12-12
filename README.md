@@ -2,6 +2,8 @@
 
 A research harness for paired healthcare question-answering experiments, retrieval inspection, and auditing each attempted answer.
 
+**2.0.0 release candidate** · [Release notes](docs/RELEASE_NOTES_V2.md) · [Readiness report](docs/FINAL_RELEASE_READINESS_REPORT.md)
+
 ## IEEE paper and artifact status
 
 *Evaluating RAG and LLM Architectures for Evidence-Grounded Healthcare AI*, iSmartComp 2026, IEEE. Tanmay Tyagi, Ashok Kumar Rai, Khushi Saroha, Rohan Sharma, and Jallipalli Pramod, School of Computer Science and Technology, Bennett University, Greater Noida, Uttar Pradesh, India.
@@ -19,16 +21,19 @@ Two genuine local runs verified the pipeline. A five-question exploratory pilot 
 
 ~~~mermaid
 flowchart LR
-    Q[Same question] --> L[Closed-book generation]
-    Q --> R[FAISS retrieval]
+    Q[Public question and options] --> P[Shared controlled prompt and output contract]
+    P --> L[Closed-book generation]
+    Q -->|Question text| R[FAISS retrieval]
     C[Raw JATS, PDF or TXT] --> X[Versioned extraction and section chunks]
     X --> R
     R --> Ctx[Ranked context selection and budget]
     Ctx --> G[RAG generation]
+    P --> G
     R --> T[Retrieval records]
     E[Independent labels and references] --> S[Shared answer scoring]
-    L --> S
-    G --> S
+    L --> V[Validate final response]
+    G --> V
+    V --> S
     T --> M[Retrieval and citation diagnostics]
     S --> A[Attempts, metrics and reports]
     M --> A
@@ -62,9 +67,11 @@ python scripts/reproduce.py --report RUN_ID
 streamlit run app.py
 ~~~
 
-The starter set is for smoke tests. For benchmark-native label scoring, supply a licensed local MedQA or PubMedQA file, select `--experiment controlled --task native`, and record `--split` and `--revision`. Native refers to answer format and labels. Input context and retrieval can differ from the upstream protocol. BioASQ supports open-ended evaluation from authorized local files. [Data card](docs/DATA_CARD.md)
+The starter set is for smoke tests. For benchmark-native label scoring, supply a licensed local MedQA or PubMedQA file, select `--experiment controlled --task native`, and record `--split` and `--revision`. Native evaluation scores the official option or decision after validating the full final answer. Use `--native-contract schema-v1 --no-thinking` for the locally validated Ollama configuration. `label-v1` remains available for exact single-label comparisons. [Output contracts](docs/NATIVE_OUTPUT.md)
 
-Current validation and coverage are recorded in the [optimization report](docs/POST_PILOT_OPTIMIZATION_REPORT.md). Each run stores status, attempts, provenance, answers, retrieval records, and reports where available. Use `--retain-inputs` only when licenses permit keeping the excerpts. [Human evaluation](docs/HUMAN_EVALUATION.md)
+Native refers to answer format and labels. Input context and retrieval can differ from the upstream protocol. BioASQ supports open-ended evaluation from authorized local files. [Data card](docs/DATA_CARD.md)
+
+Current validation and coverage are recorded in the [readiness report](docs/FINAL_RELEASE_READINESS_REPORT.md). Each run stores status, attempts, provenance, answers, retrieval records, and reports where available. Use `--retain-inputs` only when licenses permit keeping the excerpts. [Human evaluation](docs/HUMAN_EVALUATION.md)
 
 ## Project map and citation
 
@@ -79,4 +86,8 @@ Current validation and coverage are recorded in the [optimization report](docs/P
 
 Use [`CITATION.cff`](CITATION.cff) for software and paper citations. [Tanmay Tyagi ORCID](https://orcid.org/0009-0004-9929-4025) · [Khushi Saroha ORCID](https://orcid.org/0009-0008-3915-7466). Software contributor roles follow the project's attribution records. [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT software license](LICENSE)
 
-The post-pilot release candidate adds JATS bibliography filtering, optional section-aware chunking, auditable context budget decisions and answer-format diagnostics. A separate three-question PubMedQA development exercise completed all four ablations. Every output failed the prespecified single-label format. See the [development observations](docs/DEVELOPMENT_ABLATION_REPORT.md) for retrieval and cost measurements.
+## Development observations
+
+In the earlier three-question PubMedQA exercise, all 24 outputs failed strict single-label validation. RAG mean prompt tokens fell from 987.3 with legacy retrieval to 394.0 with budgeted context, and mean answer latency fell from 1.77 to 1.03 seconds. This was an exploratory engineering comparison. [Historical ablations](docs/DEVELOPMENT_ABLATION_REPORT.md)
+
+The later ten-question PubMedQA development comparison used a frozen sample and separated the retrieval query from the output instruction. The [readiness report](docs/FINAL_RELEASE_READINESS_REPORT.md) gives format compliance, correctness and efficiency by arm, with denominators and run IDs. These development runs do not establish clinical validity or clinical superiority.

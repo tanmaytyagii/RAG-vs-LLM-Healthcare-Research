@@ -18,7 +18,7 @@ Benchmark               License                     Redistributable here?
 ======================  ==========================  =====================================
 PubMedQA                MIT                         Permitted, but still not vendored —
                                                     downloading keeps one source of truth.
-MedQA                   MIT                         Same.
+MedQA                   Distribution-specific       Verify dataset terms before use or sharing.
 BioASQ                  Registration required;      **No.** Must be obtained by the user
                         non-redistributable         from the BioASQ organizers directly.
 ======================  ==========================  =====================================
@@ -168,8 +168,7 @@ def load_medqa(path: Path | None = None, limit: int | None = None) -> list[Quest
     MedQA is multiple-choice. The text of the correct option is used as the reference
     answer. Note the mismatch this creates: a short option string is a weak reference for
     a free-text generated answer, so ``lexical_overlap_proxy`` is especially uninformative
-    here. For MedQA specifically, prefer LLM-judge scoring — this is documented in
-    ``docs/METRICS.md`` rather than hidden behind a number.
+    here. Prefer the official option label for benchmark-native correctness.
     """
     target = benchmark_path("medqa", path)
     if not target.exists():
