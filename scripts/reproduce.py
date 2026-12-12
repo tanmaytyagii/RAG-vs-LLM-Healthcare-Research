@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import benchmarks
 import config
 import provenance
+from corpus_preprocessing import SECTION_TYPES
+from corpus_preprocessing import VERSION as PREPROCESSING_VERSION
 from llm_baseline import BaselineLLM, LLMBackendError
 from research import (
     EXPERIMENTS,
@@ -56,7 +58,9 @@ def validate_snapshot(settings: config.ModelConfig) -> None:
 
 def corpus_inputs(directory: Path) -> tuple[list[Path], dict | None]:
     documents = sorted(
-        path for path in directory.iterdir() if path.suffix.lower() in {".txt", ".pdf"}
+        path
+        for path in directory.iterdir()
+        if path.suffix.lower() in {".txt", ".pdf", ".xml", ".nxml"}
     )
     if not documents:
         raise PreflightError(
@@ -224,6 +228,20 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--no-thinking", action="store_true", help="Ask Ollama not to emit thinking")
     cli.add_argument("--output-dir", type=Path)
     cli.add_argument("--corpus-dir", type=Path, default=config.SAMPLE_PAPERS_DIR)
+    cli.add_argument(
+        "--preprocessing", choices=("auto", "legacy", "clean", "section"), default="auto"
+    )
+    cli.add_argument("--exclude-section", action="append", choices=sorted(SECTION_TYPES))
+    cli.add_argument("--candidate-k", type=int)
+    cli.add_argument("--deduplicate-context", action="store_true")
+    cli.add_argument("--context-token-budget", type=int)
+    cli.add_argument("--context-tokenizer", type=Path)
+    cli.add_argument("--expected-answer-language", choices=("en",))
+    cli.add_argument(
+        "--run-kind", choices=("exploratory", "development", "post_hoc"), default="exploratory"
+    )
+    cli.add_argument("--development-plan", type=Path)
+    cli.add_argument("--ablation", choices=("A", "B", "C", "D"))
     cli.add_argument("--annotations", type=Path)
     cli.add_argument("--allow-supporting-overlap", action="store_true")
     cli.add_argument(
@@ -341,6 +359,65 @@ def execute(args: argparse.Namespace) -> int:
         judge = BaselineLLM(judge_settings)
         if judge.model_identity == generator.model_identity:
             raise PreflightError("The judge model must differ from the generation model.")
+    selected = [item.question_id for item in items]
+    if (
+        args.candidate_k is not None
+        and not config.RETRIEVAL_CONFIG.top_k <= args.candidate_k <= 100
+    ):
+        raise PreflightError("Candidate depth must be between top-k and 100.")
+    if args.context_token_budget is not None and args.context_token_budget < 64:
+        raise PreflightError("Context budget must be at least 64 units.")
+    if args.context_tokenizer and not args.context_token_budget:
+        raise PreflightError("A context tokenizer requires a context budget.")
+    if args.run_kind == "development":
+        if not args.development_plan or not args.ablation:
+            raise PreflightError("Development runs require a frozen plan and ablation identifier.")
+        plan = json.loads(args.development_plan.read_text(encoding="utf-8"))
+        if (
+            plan["dataset_sha256"] != dataset_digest
+            or plan["question_ids"] != selected
+            or plan["dataset"] != args.dataset
+            or plan["revision"] != args.revision
+            or plan["split"] != args.split
+            or plan["task"] != args.task
+            or plan["experiment"] != args.experiment
+            or plan["corpus_manifest_sha256"]
+            != fingerprint(args.corpus_dir / "corpus_manifest.json")
+            or plan["configurations"][args.ablation]
+            != {
+                "preprocessing": args.preprocessing,
+                "candidate_k": args.candidate_k,
+                "deduplicate": args.deduplicate_context,
+                "context_budget": args.context_token_budget,
+            }
+        ):
+            raise PreflightError("Development run differs from the frozen plan.")
+        settings_used = {
+            "seed": seed,
+            "expected_answer_language": args.expected_answer_language,
+            "no_thinking": args.no_thinking,
+            "model": settings.ollama_model_name,
+            "temperature": settings.temperature,
+            "max_new_tokens": settings.max_new_tokens,
+            "embedding_revision": config.EMBEDDING_CONFIG.revision,
+            "top_k": config.RETRIEVAL_CONFIG.top_k,
+            "chunk_size": config.CHUNKING_CONFIG.chunk_size,
+            "chunk_overlap": config.CHUNKING_CONFIG.chunk_overlap,
+        }
+        if (
+            settings.backend != "ollama"
+            or settings_used != plan["settings"]
+            or args.exclude_section is not None
+            or args.context_tokenizer is not None
+            or args.annotations is not None
+            or args.judge
+            or args.allow_supporting_overlap
+        ):
+            raise PreflightError("Development settings do not match the frozen plan.")
+        if args.dataset == "starter" or set(selected) & set(plan["excluded_question_ids"]):
+            raise PreflightError("Development set overlaps the historical starter pilot.")
+    elif args.development_plan or args.ablation:
+        raise PreflightError("A development plan requires --run-kind development.")
     run_id = provenance.new_run_id()
     run = RunArtifacts(
         config.run_paths(run_id)["dir"],
@@ -349,7 +426,6 @@ def execute(args: argparse.Namespace) -> int:
         dataset=args.dataset,
         fixture=args.test_fixture,
     )
-    selected = [item.question_id for item in items]
     run.plan(selected)
     split = args.split or (
         "test" if args.dataset == "medqa" and args.dataset_path is None else None
@@ -376,6 +452,25 @@ def execute(args: argparse.Namespace) -> int:
         "dataset": args.dataset,
         "split": split,
         "fixture": args.test_fixture,
+        "run_kind": args.run_kind,
+        "ablation": args.ablation,
+        "development_plan_sha256": fingerprint(args.development_plan)
+        if args.development_plan
+        else None,
+        "expected_answer_language": args.expected_answer_language,
+        "preprocessing_policy": {
+            "version": PREPROCESSING_VERSION,
+            "mode": args.preprocessing,
+            "excluded_sections": (args.exclude_section or config.CHUNKING_CONFIG.excluded_sections),
+        },
+        "context_policy": {
+            "candidate_k": args.candidate_k,
+            "deduplicate": args.deduplicate_context,
+            "budget": args.context_token_budget,
+            "tokenizer_sha256": fingerprint(args.context_tokenizer)
+            if args.context_tokenizer
+            else None,
+        },
         "split_checks": split_checks,
         "dataset_source": benchmarks.describe(args.dataset).homepage or "bundled",
         "dataset_sha256": dataset_digest,
@@ -399,7 +494,23 @@ def execute(args: argparse.Namespace) -> int:
     manifest.write(run.directory)
     try:
         documents, corpus_manifest = corpus_inputs(args.corpus_dir)
-        rag = RAGPipeline(generator=generator)
+        rag = RAGPipeline(
+            generator=generator,
+            chunking_config=replace(
+                config.CHUNKING_CONFIG,
+                preprocessing=args.preprocessing,
+                excluded_sections=tuple(
+                    args.exclude_section or config.CHUNKING_CONFIG.excluded_sections
+                ),
+            ),
+            retrieval_config=replace(
+                config.RETRIEVAL_CONFIG,
+                candidate_k=args.candidate_k,
+                deduplicate=args.deduplicate_context,
+                context_budget=args.context_token_budget,
+                context_tokenizer=str(args.context_tokenizer) if args.context_tokenizer else None,
+            ),
+        )
         ingest_start = perf_counter()
         chunks = rag.load_and_chunk_documents([str(path) for path in documents])
         manifest.details["ingestion_seconds"] = perf_counter() - ingest_start
@@ -407,6 +518,7 @@ def execute(args: argparse.Namespace) -> int:
             name: text_hash(normalize(value)) for name, value in rag.document_texts.items()
         }
         manifest.details["corpus_files"] = rag.corpus_files
+        manifest.details["corpus_preprocessing"] = rag.preprocessing_records
         if corpus_manifest is not None:
             expected = {
                 entry["filename"]: entry["sha256"] for entry in corpus_manifest["documents"]
@@ -447,6 +559,7 @@ def execute(args: argparse.Namespace) -> int:
         build_start = perf_counter()
         rag.build_vectorstore(chunks)
         manifest.details["embedding_and_index_seconds"] = perf_counter() - build_start
+        manifest.details["index_timings"] = rag.index_timings
         manifest.write(run.directory)
         outcome = run_paired_experiment(
             items,

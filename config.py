@@ -85,6 +85,7 @@ class ModelConfig:
     # Used when backend == "ollama"
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     ollama_think: bool | None = None
+    expected_answer_language: str | None = None
     ollama_model_name: str = os.getenv("OLLAMA_MODEL_NAME", "llama3:8b-instruct")
 
 
@@ -105,6 +106,8 @@ class EmbeddingConfig:
 class ChunkingConfig:
     """Text splitting configuration for PDF ingestion."""
 
+    preprocessing: str = "auto"
+    excluded_sections: tuple[str, ...] = ("references", "acknowledgments", "funding", "conflict")
     chunk_size: int = int(os.getenv("CHUNK_SIZE", "800"))
     chunk_overlap: int = int(os.getenv("CHUNK_OVERLAP", "120"))
     separators: tuple = field(default_factory=lambda: ("\n\n", "\n", ". ", " ", ""))
@@ -125,6 +128,10 @@ class RetrievalConfig:
     evidence_top_k: int = int(os.getenv("EVIDENCE_TOP_K", "8"))
     score_threshold: float = float(os.getenv("RETRIEVAL_SCORE_THRESHOLD", "0.0"))
     index_name: str = "faiss_index"
+    candidate_k: int | None = None
+    deduplicate: bool = False
+    context_budget: int | None = None
+    context_tokenizer: str | None = None
 
 
 @dataclass(frozen=True)

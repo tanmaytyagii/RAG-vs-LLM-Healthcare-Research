@@ -36,8 +36,9 @@ from time import perf_counter
 import pandas as pd
 
 import config
+from context_selection import answer_flags
 from evaluation import ScoredResponse, score_answer
-from llm_baseline import BaselineLLM, LLMBackendError
+from llm_baseline import BaselineLLM, EmptyModelAnswer, LLMBackendError, MalformedModelResponse
 from logging_utils import get_logger
 from rag_pipeline import RAGPipeline, VectorStoreError
 from research import EXPERIMENTS, citation_resolution, retrieval_at_k, task_question
@@ -265,6 +266,16 @@ def run_paired_experiment(
                     else generator.answer(question)
                 )
                 chunks = getattr(response, "retrieved_chunks", None)
+                usage = getattr(response, "usage", None) or {}
+                flags = answer_flags(
+                    response.answer,
+                    expected_language=getattr(
+                        getattr(llm, "cfg", None), "expected_answer_language", None
+                    ),
+                    labels=item.allowed_labels if task == "native" else (),
+                    passage_count=len(chunks or ()),
+                    finish_reason=usage.get("done_reason"),
+                )
                 if artifacts:
                     artifacts.append(
                         "raw_outputs",
@@ -282,10 +293,16 @@ def run_paired_experiment(
                                 if retain_inputs
                                 else {}
                             ),
-                            "usage": getattr(response, "usage", None),
+                            "usage": usage or None,
+                            "answer_flags": flags,
+                            "context_units": getattr(response, "context_units", None),
+                            "context_unit": getattr(response, "context_unit", None),
+                            "stage_timings": getattr(response, "stage_timings", None),
                             "latency_seconds": response.latency_seconds,
                         },
                     )
+                    for decision in getattr(response, "context_decisions", ()):
+                        artifacts.append("context_selection", {**attempt, **decision})
                     for rank, chunk in enumerate(chunks or (), 1):
                         record = asdict(chunk)
                         if not retain_inputs:
@@ -375,15 +392,44 @@ def run_paired_experiment(
                     type(exc).__name__,
                 )
                 if artifacts:
+                    if isinstance(exc, EmptyModelAnswer):
+                        artifacts.append(
+                            "raw_outputs",
+                            {
+                                **attempt,
+                                "answer": exc.raw_answer,
+                                "answer_flags": ["empty_answer"],
+                                "status": "no_answer",
+                            },
+                        )
+                    for decision in getattr(exc, "context_decisions", ()):
+                        artifacts.append("context_selection", {**attempt, **decision})
                     artifacts.append(
                         "attempts",
                         {
                             **attempt,
                             "ended_utc": utc_now(),
-                            "status": "unscorable" if stage == "scoring" else "failed",
+                            "status": "unscorable"
+                            if stage == "scoring" or isinstance(exc, EmptyModelAnswer)
+                            else "failed",
                             "error_category": type(exc).__name__,
+                            "failure_origin": (
+                                "no_answer"
+                                if isinstance(exc, EmptyModelAnswer)
+                                else "provider_schema"
+                                if isinstance(exc, MalformedModelResponse)
+                                else "artifact_or_scoring"
+                                if stage == "scoring"
+                                else "execution"
+                            ),
                             "failed_stage": failed_stage,
-                            "generation_outcome": "completed" if response else "unavailable",
+                            "generation_outcome": (
+                                "empty_answer"
+                                if isinstance(exc, EmptyModelAnswer)
+                                else "completed"
+                                if response
+                                else "unavailable"
+                            ),
                             "retrieval_outcome": (
                                 "failed"
                                 if failed_stage == "retrieval"
@@ -403,6 +449,7 @@ def run_paired_experiment(
                         **attempt,
                         "ended_utc": utc_now(),
                         "status": "completed",
+                        "answer_flags": flags,
                         "generation_outcome": "completed",
                         "retrieval_outcome": "completed" if arm == "RAG" else None,
                         "scoring_outcome": "completed",

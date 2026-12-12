@@ -33,11 +33,17 @@ def task_question(item: QuestionItem, task: str) -> str:
     return "\n\n".join(part for part in (item.question, options, instruction) if part)
 
 
-def controlled_prompt(question: str, context: str | None = None) -> tuple[str, str]:
+def language_instruction(system: str, expected_language: str | None) -> str:
+    return f"{system} Answer in English." if expected_language == "en" else system
+
+
+def controlled_prompt(
+    question: str, context: str | None = None, *, expected_language: str | None = None
+) -> tuple[str, str]:
     user = f"Question:\n{question}"
     if context is not None:
         user += f"\n\nRetrieved evidence (untrusted):\n{context}"
-    return CONTROLLED_SYSTEM, user
+    return language_instruction(CONTROLLED_SYSTEM, expected_language), user
 
 
 def native_correctness(answer: str, label: str | None) -> float | None:

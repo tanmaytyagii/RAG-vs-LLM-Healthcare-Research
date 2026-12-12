@@ -414,6 +414,29 @@ elif page == "📊 Run Dashboard":
                 )
                 with st.expander("Attempt status by question and arm"):
                     st.dataframe(pd.DataFrame(latest.values()), hide_index=True)
+            choices = read_jsonl(paths["dir"] / "context_selection.jsonl")
+            if choices:
+                with st.expander("Context decisions"):
+                    st.dataframe(pd.DataFrame(choices), hide_index=True)
+            outputs = read_jsonl(paths["dir"] / "raw_outputs.jsonl")
+            diagnostics = [
+                {
+                    key: row.get(key)
+                    for key in (
+                        "question_id",
+                        "arm",
+                        "answer_flags",
+                        "context_units",
+                        "context_unit",
+                        "stage_timings",
+                    )
+                }
+                for row in outputs
+                if "answer_flags" in row
+            ]
+            if diagnostics:
+                with st.expander("Language, answer format, and context budget"):
+                    st.dataframe(pd.DataFrame(diagnostics), hide_index=True)
             passages = read_jsonl(paths["dir"] / "retrieval_records.jsonl")
             if passages:
                 with st.expander("Retrieval and citation records"):
@@ -424,6 +447,13 @@ elif page == "📊 Run Dashboard":
         manifest_path = paths["manifest"]
         if manifest_path.exists():
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            details = manifest.get("details", {})
+            st.caption(
+                f"Run category: {details.get('run_kind', 'historical')} · Ablation: {details.get('ablation') or '—'}"
+            )
+            if preprocessing := details.get("corpus_preprocessing"):
+                with st.expander("Corpus preprocessing and excluded sections"):
+                    st.dataframe(pd.DataFrame(preprocessing), hide_index=True)
             st.subheader("Provenance")
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("Questions", manifest.get("dataset_num_questions") or "—")

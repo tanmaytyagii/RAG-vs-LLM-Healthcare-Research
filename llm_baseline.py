@@ -34,7 +34,7 @@ import requests
 import config
 import prompts
 from logging_utils import get_logger
-from research import controlled_prompt, text_hash
+from research import controlled_prompt, language_instruction, text_hash
 
 logger = get_logger(__name__)
 _USAGE: ContextVar[dict | None] = ContextVar("generation_usage", default=None)
@@ -63,6 +63,18 @@ class LLMResponse:
 
 class LLMBackendError(RuntimeError):
     """Raised when the configured inference backend fails or is unreachable."""
+
+
+class MalformedModelResponse(LLMBackendError):
+    """Provider returned a response that could not be parsed."""
+
+
+class EmptyModelAnswer(LLMBackendError):
+    """Provider returned no answer text, separately from transport failure."""
+
+    def __init__(self, raw_answer: str | None):
+        super().__init__("Backend returned no answer text")
+        self.raw_answer = raw_answer
 
 
 def _estimate_tokens(text: str) -> int:
@@ -158,13 +170,19 @@ class BaselineLLM:
         system_prompt = prompts.LLM_SYSTEM_PROMPT
         user_prompt = prompts.LLM_USER_TEMPLATE.format(question=question.strip())
         if controlled:
-            system_prompt, user_prompt = controlled_prompt(question.strip())
+            system_prompt, user_prompt = controlled_prompt(
+                question.strip(), expected_language=self.cfg.expected_answer_language
+            )
 
+        if not controlled:
+            system_prompt = language_instruction(system_prompt, self.cfg.expected_answer_language)
         start = time.perf_counter()
         try:
             answer_text = self.generate(system_prompt, user_prompt)
         except Exception as exc:  # noqa: BLE001 - we re-raise as a typed error
             logger.warning("Baseline LLM generation failed (%s)", type(exc).__name__)
+            if isinstance(exc, LLMBackendError):
+                raise
             raise LLMBackendError(str(exc)) from exc
         latency = time.perf_counter() - start
 
@@ -210,9 +228,9 @@ class BaselineLLM:
         try:
             answer = self._dispatch(system_prompt, user_prompt)
         except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
-            raise LLMBackendError("Backend returned a malformed response") from exc
+            raise MalformedModelResponse("Backend returned a malformed response") from exc
         if not isinstance(answer, str) or not answer.strip():
-            raise LLMBackendError("Backend returned no answer text")
+            raise EmptyModelAnswer(answer if isinstance(answer, str) else None)
         return answer
 
     # ------------------------------------------------------------------ #
