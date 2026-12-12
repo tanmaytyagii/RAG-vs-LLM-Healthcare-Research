@@ -88,7 +88,12 @@ class PairedComparison:
     cohens_dz: float | None = None
     rank_biserial_r: float | None = None
 
-    underpowered: bool = True
+    underpowered: bool | None = None
+    analysis_status: str = "exploratory"
+    mcnemar_p_value: float | None = None
+    holm_p_value: float | None = None
+    discordant_pairs: int | None = None
+    missingness_bounds: tuple[float, float] | None = None
     test_performed: bool = False
     #: True when the sample is too small for any inferential test, so the effect size
     #: above is a description of these particular pairs and nothing more. The value is
@@ -112,7 +117,9 @@ class PairedComparison:
 # --------------------------------------------------------------------------- #
 # Pairing
 # --------------------------------------------------------------------------- #
-def build_pairs(df: pd.DataFrame, metric: str) -> tuple[np.ndarray, np.ndarray, list[str], int]:
+def build_pairs(
+    df: pd.DataFrame, metric: str, *, question_ids: Sequence[str] | None = None
+) -> tuple[np.ndarray, np.ndarray, list[str], int]:
     """Extract per-question (LLM, RAG) value pairs for one metric.
 
     A question contributes a pair only when **both** arms have a non-missing value for
@@ -154,11 +161,17 @@ def build_pairs(df: pd.DataFrame, metric: str) -> tuple[np.ndarray, np.ndarray, 
             f"{metric!r}; pairing would silently discard data. Examples: {offenders}.{hint}"
         )
 
-    wide = df.pivot_table(index="question_id", columns="system", values=metric, aggfunc="first")
+    if "run_id" in df and (df["run_id"].nunique(dropna=False) > 1 or df["run_id"].isna().any()):
+        raise ValueError("Pairing requires exactly one run; cross-run pairing is prohibited.")
+    if df["question_id"].isna().any() or not df["system"].isin(("LLM", "RAG")).all():
+        raise ValueError("Pairing requires question IDs and recognized arm labels.")
+    numeric = pd.to_numeric(df[metric], errors="coerce").replace([np.inf, -np.inf], np.nan)
+    wide = df.assign(**{metric: numeric}).pivot(
+        index="question_id", columns="system", values=metric
+    )
+    names = list(dict.fromkeys([*wide.index, *(question_ids or [])]))
+    wide = wide.reindex(index=names, columns=["LLM", "RAG"])
     n_questions = len(wide)
-    if "LLM" not in wide.columns or "RAG" not in wide.columns:
-        return np.array([]), np.array([]), [], n_questions
-
     complete = wide.dropna(subset=["LLM", "RAG"])
     return (
         complete["LLM"].to_numpy(dtype=float),
@@ -266,7 +279,7 @@ def wilcoxon_signed_rank(
             "notes": ["scipy is not installed; Wilcoxon test skipped."],
         }
 
-    result = wilcoxon(rag, llm, zero_method="wilcox", alternative="two-sided")
+    result = wilcoxon(differences, zero_method="wilcox", alternative="two-sided")
     if n_zero:
         notes.append(f"{n_zero} zero-difference pair(s) discarded by zero_method='wilcox'.")
     return {
@@ -351,10 +364,12 @@ def compare_metric(
     seed: int | None = None,
     resamples: int = DEFAULT_BOOTSTRAP_RESAMPLES,
     ci_level: float = 0.95,
+    question_ids: Sequence[str] | None = None,
+    method: str = "wilcoxon",
 ) -> PairedComparison:
     """Run the full paired analysis for one metric and return a populated result."""
     seed = config.EVALUATION_CONFIG.random_seed if seed is None else seed
-    llm, rag, _question_ids, n_dropped = build_pairs(df, metric)
+    llm, rag, _question_ids, n_dropped = build_pairs(df, metric, question_ids=question_ids)
     n_pairs = int(llm.size)
     n_total = n_pairs + n_dropped
 
@@ -364,7 +379,7 @@ def compare_metric(
         n_valid_pairs=n_pairs,
         n_dropped_incomplete=n_dropped,
         ci_level=ci_level,
-        underpowered=n_pairs < ADEQUATELY_POWERED_PAIRS,
+        underpowered=True if n_pairs < ADEQUATELY_POWERED_PAIRS else None,
     )
 
     if n_dropped:
@@ -372,6 +387,9 @@ def compare_metric(
             f"{n_dropped} question(s) dropped: the metric was missing for at least one "
             "arm. Missing values were not imputed."
         )
+
+    if method == "mcnemar" and n_total:
+        result.missingness_bounds = binary_missingness_bounds(rag - llm, n_dropped)
 
     if n_pairs == 0:
         result.notes.append(
@@ -391,15 +409,30 @@ def compare_metric(
         result.bootstrap_resamples = resamples
         result.bootstrap_seed = seed
 
-    wilcoxon_result = wilcoxon_signed_rank(llm, rag)
-    result.wilcoxon_statistic = wilcoxon_result["statistic"]
-    result.wilcoxon_p_value = wilcoxon_result["p_value"]
-    result.n_zero_differences = wilcoxon_result["n_zero_differences"]
-    result.notes.extend(wilcoxon_result["notes"])
-    result.test_performed = wilcoxon_result["p_value"] is not None
+    if method == "mcnemar":
+        from scipy.stats import binomtest
 
-    result.cohens_dz = cohens_dz(llm, rag)
-    result.rank_biserial_r = rank_biserial_correlation(llm, rag)
+        if not np.isin(llm, (0, 1)).all() or not np.isin(rag, (0, 1)).all():
+            raise ValueError("Exact McNemar requires paired binary outcomes")
+        wins = int(np.sum(differences == 1))
+        losses = int(np.sum(differences == -1))
+        result.discordant_pairs = wins + losses
+        if result.discordant_pairs:
+            result.mcnemar_p_value = float(binomtest(wins, wins + losses, 0.5).pvalue)
+            result.test_performed = True
+        else:
+            result.notes.append("No discordant pairs; exact McNemar was omitted.")
+    elif method == "wilcoxon":
+        wilcoxon_result = wilcoxon_signed_rank(llm, rag)
+        result.wilcoxon_statistic = wilcoxon_result["statistic"]
+        result.wilcoxon_p_value = wilcoxon_result["p_value"]
+        result.n_zero_differences = wilcoxon_result["n_zero_differences"]
+        result.notes.extend(wilcoxon_result["notes"])
+        result.test_performed = wilcoxon_result["p_value"] is not None
+        result.cohens_dz = cohens_dz(llm, rag)
+        result.rank_biserial_r = rank_biserial_correlation(llm, rag)
+    elif method != "descriptive":
+        raise ValueError(f"Unknown statistical method {method!r}")
 
     result.effect_size_descriptive_only = not result.test_performed and n_pairs > 0
     if result.effect_size_descriptive_only and (
@@ -412,7 +445,7 @@ def compare_metric(
             "and are not evidence of a large effect."
         )
 
-    if result.cohens_dz is None and n_pairs >= 2:
+    if method == "wilcoxon" and result.cohens_dz is None and n_pairs >= 2:
         result.notes.append(
             "Cohen's d_z omitted: the paired differences are constant, so the "
             "standardized effect size is undefined. The rank-biserial correlation is "
@@ -421,9 +454,8 @@ def compare_metric(
 
     if result.underpowered:
         result.notes.append(
-            f"UNDERPOWERED: {n_pairs} valid pair(s), below the {ADEQUATELY_POWERED_PAIRS} "
-            "used here as a floor for detecting a moderate effect. Treat the direction as "
-            "descriptive only; a non-significant result here is not evidence of no effect."
+            "UNDERPOWERED flag retained for compatibility with historical reports. "
+            "Power is unassessed without an outcome-specific design."
         )
     return result
 
@@ -433,6 +465,9 @@ def compare_all_metrics(
     metrics: Sequence[str] | None = None,
     *,
     seed: int | None = None,
+    question_ids: Sequence[str] | None = None,
+    primary_metric: str | None = None,
+    secondary_family: Sequence[str] = (),
 ) -> list[PairedComparison]:
     """Run :func:`compare_metric` across every metric present in the frame."""
     if metrics is None:
@@ -442,9 +477,26 @@ def compare_all_metrics(
     results = []
     for metric in metrics:
         try:
-            results.append(compare_metric(df, metric, seed=seed))
+            method = "descriptive"
+            if metric == primary_metric == "native_correctness":
+                method = "mcnemar"
+            elif metric in secondary_family:
+                method = "wilcoxon"
+            results.append(
+                compare_metric(df, metric, seed=seed, question_ids=question_ids, method=method)
+            )
         except KeyError as exc:
             logger.warning("Skipping metric %s: %s", metric, exc)
+    tested = sorted(
+        (result for result in results if result.wilcoxon_p_value is not None),
+        key=lambda result: result.wilcoxon_p_value,
+    )
+    adjusted = 0.0
+    for index, result in enumerate(tested):
+        adjusted = max(
+            adjusted, min(1.0, (len(secondary_family) - index) * result.wilcoxon_p_value)
+        )
+        result.holm_p_value = adjusted
     return results
 
 
@@ -457,15 +509,10 @@ def write_statistics_json(comparisons: Sequence[PairedComparison], run_id: str) 
         "run_id": run_id,
         "generated_utc": datetime.now(timezone.utc).isoformat(),
         "min_pairs_for_test": MIN_PAIRS_FOR_TEST,
-        "adequately_powered_pairs": ADEQUATELY_POWERED_PAIRS,
         "comparisons": [asdict(c) for c in comparisons],
         "interpretation_note": (
-            "All comparisons are paired by question_id. A null p_value means no test was "
-            "performed, not a non-significant result. 'underpowered: true' means the "
-            "sample was too small to detect a moderate effect reliably. "
-            "'effect_size_descriptive_only: true' means no inferential test could run at "
-            "that n, so the effect size describes the observed pairs and supports no "
-            "population-level claim."
+            "Pairing is within a single run. An unavailable test has a null p-value. "
+            "Power is unassessed. effect_size_descriptive_only marks a descriptive estimate."
         ),
     }
     target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -481,24 +528,32 @@ def format_statistics_markdown(comparisons: Sequence[PairedComparison]) -> str:
         "Every row is paired by `question_id`. `n` counts questions where **both** arms "
         "produced a value; questions missing either arm were dropped, not imputed.",
         "",
-        "| Metric | n | Mean diff (RAG−LLM) | 95% CI | Wilcoxon p | Cohen's d_z | Rank-biserial r | Powered |",
-        "|---|:--:|---|---|---|---|---|:--:|",
+        "| Metric | n | Mean diff (RAG−LLM) | 95% CI | p-value | Holm p | Cohen's d_z | Rank-biserial r | Analysis |",
+        "|---|:--:|---|---|---|---|---|---|---|",
     ]
     for c in comparisons:
         if c.n_valid_pairs == 0:
-            lines.append(f"| `{c.metric}` | 0 | — | — | — | — | — | — |")
+            lines.append(f"| `{c.metric}` | 0 | — | — | — | — | — | — | unavailable |")
             continue
         ci = "—" if c.ci_lower is None else f"[{c.ci_lower:+.3f}, {c.ci_upper:+.3f}]"
-        p = "not run" if c.wilcoxon_p_value is None else f"{c.wilcoxon_p_value:.4f}"
+        p_value = c.mcnemar_p_value if c.mcnemar_p_value is not None else c.wilcoxon_p_value
+        p = "not run" if p_value is None else f"{p_value:.4f}"
+        holm = "—" if c.holm_p_value is None else f"{c.holm_p_value:.4f}"
         # A dagger marks an effect size computed where no test could run, so the two
         # columns cannot be read independently of each other.
         mark = " †" if c.effect_size_descriptive_only else ""
         dz = "—" if c.cohens_dz is None else f"{c.cohens_dz:+.3f}{mark}"
         rb = "—" if c.rank_biserial_r is None else f"{c.rank_biserial_r:+.3f}{mark}"
-        powered = "no" if c.underpowered else "yes"
+        analysis = (
+            "McNemar"
+            if c.mcnemar_p_value is not None
+            else "Wilcoxon"
+            if c.test_performed
+            else "descriptive"
+        )
         lines.append(
             f"| `{c.metric}` | {c.n_valid_pairs} | {c.mean_difference:+.3f} | {ci} | "
-            f"{p} | {dz} | {rb} | {powered} |"
+            f"{p} | {holm} | {dz} | {rb} | {analysis} |"
         )
     if any(c.effect_size_descriptive_only for c in comparisons):
         lines += [
@@ -511,15 +566,42 @@ def format_statistics_markdown(comparisons: Sequence[PairedComparison]) -> str:
         ]
     lines += [
         "",
-        "**Reading this table.** A CI that spans zero is consistent with no difference. "
-        "`not run` means the test was skipped for lack of data — it is not a "
-        "non-significant result. Where `Powered` is `no`, the sample cannot reliably "
-        "detect a moderate effect, so a large observed difference may still be noise and "
-        "a small one is not evidence of absence.",
-        "",
-        "No correction for multiple comparisons is applied. Testing many metrics inflates "
-        "the family-wise error rate; if a specific metric is to be reported as the paper's "
-        "primary outcome, pre-register it or apply a correction.",
+        "Intervals describe complete pairs and rely on representative, independent sampling units.",
+        "Power is unassessed. A p-value does not supply a sample-size justification.",
         "",
     ]
     return "\n".join(lines)
+
+
+def paired_binary_power(
+    n: int, *, difference: float, disagreement: float, alpha: float = 0.05
+) -> float:
+    """Unconditional power of the exact two-sided McNemar test for iid pairs.
+
+    The count of discordant pairs is binomial with probability disagreement.
+    Conditional on discordance, the probability of a RAG-only success is
+    (disagreement + difference) / (2 * disagreement).
+    """
+    from scipy.stats import binom
+
+    if not (1 <= n <= 100_000 and 0 < alpha < 1 and 0 < abs(difference) <= disagreement <= 1):
+        raise ValueError(
+            "Require a nonzero difference, feasible disagreement and valid n and alpha"
+        )
+    conditional = (disagreement + abs(difference)) / (2 * disagreement)
+    discordances = np.arange(1, n + 1)
+    cutoffs = binom.ppf(alpha / 2, discordances, 0.5)
+    cutoffs -= binom.cdf(cutoffs, discordances, 0.5) > alpha / 2
+    rejection = binom.cdf(cutoffs, discordances, conditional) + binom.sf(
+        discordances - cutoffs - 1, discordances, conditional
+    )
+    return float(np.dot(binom.pmf(discordances, n, disagreement), rejection))
+
+
+def binary_missingness_bounds(differences: Sequence[float], n_missing: int) -> tuple[float, float]:
+    """Best and worst paired binary differences when missing slots could range from -1 to +1."""
+    values = np.asarray(differences, dtype=float)
+    if n_missing < 0 or not np.isin(values, (-1, 0, 1)).all() or not len(values) + n_missing:
+        raise ValueError("Require observed binary differences or a positive missing count")
+    total = len(values) + n_missing
+    return (float((values.sum() - n_missing) / total), float((values.sum() + n_missing) / total))

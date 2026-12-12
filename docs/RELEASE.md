@@ -98,3 +98,7 @@ silently changing a metric's definition invalidates that comparison. Renaming
 - [ ] Confirm the archived snapshot builds and its tests pass
 - [ ] Update the paper's camera-ready with the repository URL and concept DOI
 - [ ] Open issues for the items in `docs/REPOSITORY_AUDIT.md` §9
+
+## Unreleased upgrade review
+
+Review the [upgrade report](UPGRADE_REPORT.md), annotation and data rights, CI results on the actual pull request, and a genuine run before archival release. The paper DOI belongs to the publication citation. Mint a separate software DOI only through an authorized archival release.

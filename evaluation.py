@@ -64,6 +64,7 @@ import config
 import prompts
 from llm_baseline import BaselineLLM, LLMBackendError
 from logging_utils import get_logger
+from research import native_correctness
 
 logger = get_logger(__name__)
 
@@ -131,6 +132,27 @@ class ScoredResponse:
     judge_used: bool = False
 
     timestamp: str = ""
+    native_correctness: float | None = None
+    answered: float | None = None
+    appropriate_abstention: float | None = None
+    incorrect_abstention: float | None = None
+    answering_unanswerable: float | None = None
+    citation_resolution: float | None = None
+    retrieval_precision_at_k: float | None = None
+    retrieval_recall_at_k: float | None = None
+    retrieval_hit_at_k: float | None = None
+    retrieval_mrr_at_k: float | None = None
+    retrieval_ndcg_at_k: float | None = None
+    passage_precision_at_k: float | None = None
+    passage_recall_at_k: float | None = None
+    passage_hit_at_k: float | None = None
+    passage_mrr_at_k: float | None = None
+    passage_ndcg_at_k: float | None = None
+    token_measurement: str | None = None
+    judge_reference_support: float | None = None
+    judge_contradiction: float | None = None
+    judge_relevance: float | None = None
+    judge_unsupported_claims: float | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -391,6 +413,9 @@ def score_answer(
     use_llm_judge: bool = False,
     judge: BaselineLLM | None = None,
     strict: bool = False,
+    native_label: str | None = None,
+    answerable: bool | None = None,
+    standardized_abstention: bool = False,
 ) -> ScoredResponse:
     """Score one answer. **This function does not branch on ``system``.**
 
@@ -447,7 +472,19 @@ def score_answer(
         else None
     )
 
+    abstained = answer.strip().casefold() == "abstain"
     return ScoredResponse(
+        native_correctness=native_correctness(answer, native_label),
+        answered=float(not abstained) if standardized_abstention else None,
+        appropriate_abstention=float(abstained)
+        if answerable is False and standardized_abstention
+        else None,
+        incorrect_abstention=float(abstained)
+        if answerable is True and standardized_abstention
+        else None,
+        answering_unanswerable=float(not abstained)
+        if answerable is False and standardized_abstention
+        else None,
         run_id=run_id,
         question_id=question_id,
         question=question,
@@ -485,6 +522,10 @@ def score_answer(
 LOWER_IS_BETTER = frozenset(
     {
         "ungrounded_token_ratio",
+        "incorrect_abstention",
+        "judge_contradiction",
+        "judge_unsupported_claims",
+        "answering_unanswerable",
         "judge_hallucination_rate",
         "latency_seconds",
         "prompt_tokens",
@@ -495,6 +536,22 @@ LOWER_IS_BETTER = frozenset(
 
 #: Numeric metric columns, in report order.
 METRIC_COLUMNS = (
+    "native_correctness",
+    "answered",
+    "appropriate_abstention",
+    "incorrect_abstention",
+    "answering_unanswerable",
+    "citation_resolution",
+    "retrieval_precision_at_k",
+    "retrieval_recall_at_k",
+    "retrieval_hit_at_k",
+    "retrieval_mrr_at_k",
+    "retrieval_ndcg_at_k",
+    "passage_precision_at_k",
+    "passage_recall_at_k",
+    "passage_hit_at_k",
+    "passage_mrr_at_k",
+    "passage_ndcg_at_k",
     "lexical_overlap_proxy",
     "evidence_grounding_proxy",
     "ungrounded_token_ratio",
@@ -504,6 +561,10 @@ METRIC_COLUMNS = (
     "retrieval_precision",
     "retrieval_recall",
     "judge_factual_accuracy",
+    "judge_reference_support",
+    "judge_contradiction",
+    "judge_relevance",
+    "judge_unsupported_claims",
     "judge_faithfulness",
     "judge_hallucination_rate",
     "judge_clinical_safety",
@@ -551,7 +612,8 @@ def save_run_metrics(
             f"{target} already exists. Each run_id writes exactly once; generate a new "
             "run_id with provenance.new_run_id() rather than overwriting a recorded run."
         )
-    results_to_dataframe(results).to_csv(target, index=False)
+    with target.open("x", encoding="utf-8", newline="") as stream:
+        results_to_dataframe(results).to_csv(stream, index=False)
     logger.info("Wrote %d scored response(s) to %s", len(results), target)
     return target
 
@@ -678,7 +740,9 @@ def generate_comparison_report(df: pd.DataFrame, run_id: str) -> Path:
         "## Metric comparison",
         "",
         "`n` is the number of answers a mean was computed from. `—` means the metric was "
-        "not measured in this run, which is not the same as a score of zero.",
+        "not measured in this run, which is not the same as a score of zero. "
+        "Arm means are available-case summaries and may use different question sets. "
+        "The Change column uses only complete pairs.",
         "",
         "| Metric | Direction | LLM mean (n) | RAG mean (n) | Change |",
         "|---|:--:|---|---|---|",
@@ -692,8 +756,12 @@ def generate_comparison_report(df: pd.DataFrame, run_id: str) -> Path:
         ln, rn = int(llm_row[f"{metric}__n"]), int(rag_row[f"{metric}__n"])
         lv_s = "—" if pd.isna(lv) else f"{lv:.3f}"
         rv_s = "—" if pd.isna(rv) else f"{rv:.3f}"
+        from stats_analysis import build_pairs
+
+        paired_llm, paired_rag, _, _ = build_pairs(df, metric)
         change = relative_change_pct(
-            None if pd.isna(lv) else float(lv), None if pd.isna(rv) else float(rv)
+            float(paired_llm.mean()) if paired_llm.size else None,
+            float(paired_rag.mean()) if paired_rag.size else None,
         )
         change_s = "—" if change is None else f"{change:+.1f}%"
         lines.append(f"| `{metric}` | {arrow} | {lv_s} (n={ln}) | {rv_s} (n={rn}) | {change_s} |")

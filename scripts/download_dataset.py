@@ -84,7 +84,7 @@ def write_download_manifest(target_dir: Path, entries: list[dict]) -> Path:
     return manifest
 
 
-def download_http(dataset: str, target_dir: Path, force: bool) -> int:
+def download_http(dataset: str, target_dir: Path, force: bool, revision: str | None = None) -> int:
     import requests
 
     spec = SOURCES[dataset]
@@ -93,9 +93,10 @@ def download_http(dataset: str, target_dir: Path, force: bool) -> int:
         print(f"Already present: {target}\nUse --force to re-download.")
         return 0
 
-    print(f"Downloading {dataset} from {spec['url']} ...")
+    url = spec["url"].replace("/master/", f"/{revision}/") if revision else spec["url"]
+    print(f"Downloading {dataset} from {url} ...")
     try:
-        response = requests.get(spec["url"], timeout=120)
+        response = requests.get(url, timeout=120)
         response.raise_for_status()
     except requests.RequestException as exc:
         print(f"ERROR: download failed: {exc}", file=sys.stderr)
@@ -110,7 +111,8 @@ def download_http(dataset: str, target_dir: Path, force: bool) -> int:
         [
             {
                 "filename": spec["filename"],
-                "source_url": spec["url"],
+                "source_url": url,
+                "revision": revision,
                 "sha256": digest,
                 "bytes": target.stat().st_size,
             }
@@ -120,7 +122,9 @@ def download_http(dataset: str, target_dir: Path, force: bool) -> int:
     return 0
 
 
-def download_huggingface(dataset: str, target_dir: Path, force: bool) -> int:
+def download_huggingface(
+    dataset: str, target_dir: Path, force: bool, revision: str | None = None
+) -> int:
     spec = SOURCES[dataset]
     target = target_dir / spec["filename"]
     if target.exists() and not force:
@@ -139,7 +143,9 @@ def download_huggingface(dataset: str, target_dir: Path, force: bool) -> int:
 
     print(f"Loading {spec['hf_dataset']} ({spec['hf_config']}) from HuggingFace ...")
     try:
-        loaded = load_dataset(spec["hf_dataset"], spec["hf_config"], split="test")
+        loaded = load_dataset(
+            spec["hf_dataset"], spec["hf_config"], split="test", revision=revision
+        )
     except Exception as exc:  # noqa: BLE001 - surface any loader failure verbatim
         print(f"ERROR: could not load dataset: {exc}", file=sys.stderr)
         return 1
@@ -158,6 +164,8 @@ def download_huggingface(dataset: str, target_dir: Path, force: bool) -> int:
                 "source": f"huggingface:{spec['hf_dataset']}:{spec['hf_config']}:test",
                 "sha256": digest,
                 "n_records": len(loaded),
+                "split": "test",
+                "revision": revision,
             }
         ],
     )
@@ -171,13 +179,14 @@ def main() -> int:
     )
     parser.add_argument("--dataset", choices=sorted(BENCHMARKS), help="Benchmark to fetch")
     parser.add_argument("--list", action="store_true", help="List benchmarks and licenses")
+    parser.add_argument("--revision", help="Pin an upstream commit or tag")
     parser.add_argument("--force", action="store_true", help="Re-download if present")
     args = parser.parse_args()
 
     if args.list or not args.dataset:
         print("Available benchmarks:\n")
         for key, spec in sorted(BENCHMARKS.items()):
-            flag = "yes" if spec.redistributable else "NO — user must obtain it"
+            flag = "yes" if key in SOURCES else "bundled" if key == "starter" else "no"
             print(f"  {key:10} {spec.name}")
             print(f"  {'':10} license: {spec.license}")
             print(f"  {'':10} auto-download: {flag}")
@@ -207,7 +216,7 @@ def main() -> int:
     target_dir = config.DATA_DIR / "benchmarks" / args.dataset
     method = SOURCES[args.dataset]["method"]
     code = (download_http if method == "http" else download_huggingface)(
-        args.dataset, target_dir, args.force
+        args.dataset, target_dir, args.force, args.revision
     )
     if code == 0:
         print(

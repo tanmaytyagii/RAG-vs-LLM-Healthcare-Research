@@ -8,6 +8,7 @@ message: >-
 type: software
 authors:
   - given-names: Tanmay
+    orcid: https://orcid.org/0009-0004-9929-4025
     family-names: Tyagi
     email: e23cseu1448@bennett.edu.in
     affiliation: >-
@@ -20,6 +21,7 @@ authors:
       School of Computer Science and Technology, Bennett University,
       Uttar Pradesh, India
   - given-names: Khushi
+    orcid: https://orcid.org/0009-0008-3915-7466
     family-names: Saroha
     email: e23cseu1446@bennett.edu.in
     affiliation: >-
@@ -54,20 +56,21 @@ keywords:
   - reproducibility
 license: MIT
 version: 1.0.0
-# NOTE: no DOI is listed because none has been minted. See docs/RELEASE.md
-# before adding an `identifiers:` block.
+# A software DOI is pending a reviewed archival release.
 preferred-citation:
   type: conference-paper
   title: >-
     Evaluating RAG and LLM Architectures for Evidence-Grounded Healthcare AI
   authors:
     - given-names: Tanmay
+      orcid: https://orcid.org/0009-0004-9929-4025
       family-names: Tyagi
       affiliation: Bennett University
     - given-names: Ashok Kumar
       family-names: Rai
       affiliation: Bennett University
     - given-names: Khushi
+      orcid: https://orcid.org/0009-0008-3915-7466
       family-names: Saroha
       affiliation: Bennett University
     - given-names: Rohan
@@ -79,6 +82,8 @@ preferred-citation:
   collection-title: >-
     2026 International Conference on Intelligent and Smart Computing
     (iSmartComp)
+  doi: 10.1109/iSmartComp69669.2026.11801337
+  url: https://ieeexplore.ieee.org/document/11801337
   year: 2026
   publisher:
     name: IEEE

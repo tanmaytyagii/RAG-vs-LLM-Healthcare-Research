@@ -38,9 +38,6 @@ RUNS_DIR: Path = RESULTS_DIR / "runs"
 SYNTHETIC_DEMO_DIR: Path = RESULTS_DIR / "synthetic_demo"
 LOG_DIR: Path = BASE_DIR / "logs"
 
-for _dir in (DATA_DIR, SAMPLE_PAPERS_DIR, VECTORSTORE_DIR, RESULTS_DIR, RUNS_DIR, LOG_DIR):
-    _dir.mkdir(parents=True, exist_ok=True)
-
 
 def run_paths(run_id: str) -> dict[str, Path]:
     """Return the canonical artifact paths for a single run."""
@@ -79,12 +76,15 @@ class ModelConfig:
     # Inference backend: "local" (transformers pipeline), "hf_inference"
     # (HuggingFace Inference Endpoint / API), or "ollama" (local Ollama server).
     backend: str = os.getenv("LLM_BACKEND", "ollama")
+    model_revision: str | None = os.getenv("LLM_MODEL_REVISION") or None
+    seed: int | None = None
 
     # Used when backend == "hf_inference"
     hf_token: str = os.getenv("HF_TOKEN", "")
 
     # Used when backend == "ollama"
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    ollama_think: bool | None = None
     ollama_model_name: str = os.getenv("OLLAMA_MODEL_NAME", "llama3:8b-instruct")
 
 
@@ -98,6 +98,7 @@ class EmbeddingConfig:
     model_name: str = os.getenv("EMBEDDING_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2")
     device: str = os.getenv("EMBEDDING_DEVICE", "cpu")
     normalize_embeddings: bool = True
+    revision: str | None = os.getenv("EMBEDDING_MODEL_REVISION") or None
 
 
 @dataclass(frozen=True)

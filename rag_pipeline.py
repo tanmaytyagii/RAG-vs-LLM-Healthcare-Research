@@ -29,14 +29,16 @@ Usage:
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import config
 import prompts
-from llm_baseline import BaselineLLM, LLMBackendError, _estimate_tokens
+from llm_baseline import BaselineLLM, LLMBackendError, generation_usage
 from logging_utils import get_logger
+from research import controlled_prompt, fingerprint, text_hash
 
 logger = get_logger(__name__)
 
@@ -57,6 +59,8 @@ class RetrievedChunk:
     source: str
     page: int | None
     score: float
+    document_id: str | None = None
+    passage_id: str | None = None
 
 
 @dataclass
@@ -71,6 +75,13 @@ class RAGResponse:
     generation_latency_seconds: float = 0.0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+
+    system_prompt_sha256: str | None = None
+    user_prompt_sha256: str | None = None
+    system_prompt: str | None = None
+    user_prompt: str | None = None
+    context_sha256: str | None = None
+    usage: dict | None = None
 
     @property
     def total_tokens(self) -> int:
@@ -108,6 +119,9 @@ class RAGPipeline:
 
         self._embeddings = None
         self._vectorstore = None
+        self.document_texts: dict[str, str] = {}
+        self.corpus_files: list[dict[str, str]] = []
+        self.chunk_count = 0
         logger.info(
             "Initialized RAGPipeline (chunk_size=%d, overlap=%d, top_k=%d, embed_model=%s)",
             self.chunk_cfg.chunk_size,
@@ -136,7 +150,10 @@ class RAGPipeline:
             logger.info("Loading embedding model: %s", self.embed_cfg.model_name)
             self._embeddings = HuggingFaceEmbeddings(
                 model_name=self.embed_cfg.model_name,
-                model_kwargs={"device": self.embed_cfg.device},
+                model_kwargs={
+                    "device": self.embed_cfg.device,
+                    "revision": self.embed_cfg.revision,
+                },
                 encode_kwargs={"normalize_embeddings": self.embed_cfg.normalize_embeddings},
             )
         return self._embeddings
@@ -173,11 +190,16 @@ class RAGPipeline:
             ) from exc
 
         documents = []
+        self.document_texts = {}
+        self.corpus_files = []
         for doc_path in doc_paths:
             path = Path(doc_path)
-            if not path.exists():
+            if not path.is_file() or path.is_symlink():
                 raise IngestionError(f"Document not found: {doc_path}")
 
+            if path.name in self.document_texts:
+                raise IngestionError(f"Duplicate corpus filename: {path.name}")
+            digest = fingerprint(path)
             suffix = path.suffix.lower()
             if suffix == ".pdf":
                 try:
@@ -198,11 +220,13 @@ class RAGPipeline:
                 )
 
             if not docs:
-                logger.warning("No content extracted from %s", doc_path)
-                continue
+                raise IngestionError(f"No content extracted from {path.name}")
 
             for d in docs:
                 d.metadata["source"] = path.name
+                d.metadata["document_id"] = digest
+            self.document_texts[path.name] = "\n".join(d.page_content for d in docs)
+            self.corpus_files.append({"filename": path.name, "sha256": digest})
             documents.extend(docs)
             logger.info("Loaded %d section(s) from %s", len(docs), path.name)
 
@@ -215,6 +239,17 @@ class RAGPipeline:
             separators=list(self.chunk_cfg.separators),
         )
         chunks = splitter.split_documents(documents)
+        positions: dict[str, int] = {}
+        for chunk in chunks:
+            source = chunk.metadata["source"]
+            index = positions.get(source, 0)
+            positions[source] = index + 1
+            chunk.metadata["passage_id"] = text_hash(
+                f"{chunk.metadata['document_id']}:{index}:{chunk.page_content}"
+            )
+        self.chunk_count = len(chunks)
+        if not chunks:
+            raise IngestionError("No usable chunks were extracted.")
         logger.info("Split %d page(s) into %d chunk(s)", len(documents), len(chunks))
         return chunks
 
@@ -235,6 +270,8 @@ class RAGPipeline:
                 "FAISS support requires `pip install faiss-cpu langchain-community`."
             ) from exc
 
+        if len(chunks) > 10000:
+            raise VectorStoreError("Corpus produces more than the supported 10000 index vectors.")
         if not chunks:
             raise VectorStoreError("Cannot build a vector store from zero chunks.")
 
@@ -243,35 +280,90 @@ class RAGPipeline:
         logger.info("FAISS index built with %d vectors.", len(chunks))
 
     def persist_vectorstore(self, directory: str | None = None) -> None:
-        """Save the FAISS index to disk for reuse across sessions."""
-        if self._vectorstore is None:
+        """Persist text and flat index vectors as JSON without native index deserialization."""
+        from run_artifacts import atomic_json
+
+        store = self._vectorstore
+        if store is None:
             raise VectorStoreError("No vector store to persist; call build_vectorstore first.")
         target = Path(directory) if directory else config.VECTORSTORE_DIR
         target.mkdir(parents=True, exist_ok=True)
-        self._vectorstore.save_local(str(target), index_name=self.retrieval_cfg.index_name)
-        logger.info("Persisted FAISS index to %s", target)
+        index = store.index
+        if not 0 < index.ntotal <= 10000 or not 0 < index.d <= 4096:
+            raise VectorStoreError("Index exceeds local persistence limits")
+        documents = [
+            store.docstore.search(store.index_to_docstore_id[i]) for i in range(index.ntotal)
+        ]
+        atomic_json(
+            target / f"{self.retrieval_cfg.index_name}.json",
+            {
+                "schema": 1,
+                "embedding": self.embed_cfg.model_name,
+                "embedding_revision": self.embed_cfg.revision,
+                "normalize": self.embed_cfg.normalize_embeddings,
+                "documents": [
+                    {"text": doc.page_content, "metadata": doc.metadata} for doc in documents
+                ],
+                "vectors": index.reconstruct_n(0, index.ntotal).tolist(),
+            },
+        )
 
     def load_vectorstore(self, directory: str | None = None) -> None:
-        """Load a previously persisted FAISS index from disk."""
+        """Read the bounded JSON format. Legacy indexes must be rebuilt from source."""
         try:
+            import faiss
+            import numpy as np
+            from langchain_community.docstore.in_memory import InMemoryDocstore
             from langchain_community.vectorstores import FAISS
+            from langchain_core.documents import Document
         except ImportError as exc:
-            raise VectorStoreError(
-                "FAISS support requires `pip install faiss-cpu langchain-community`."
-            ) from exc
-
+            raise VectorStoreError("Install the retrieval extra to load an index") from exc
         source = Path(directory) if directory else config.VECTORSTORE_DIR
-        index_file = source / f"{self.retrieval_cfg.index_name}.faiss"
-        if not index_file.exists():
-            raise VectorStoreError(f"No FAISS index found at {index_file}")
-
-        self._vectorstore = FAISS.load_local(
-            str(source),
-            self.embeddings,
-            index_name=self.retrieval_cfg.index_name,
-            allow_dangerous_deserialization=True,
-        )
-        logger.info("Loaded FAISS index from %s", source)
+        path = source / f"{self.retrieval_cfg.index_name}.json"
+        try:
+            if path.is_symlink() or not path.is_file():
+                if not path.exists():
+                    raise FileNotFoundError(path)
+                raise ValueError("Index must be a regular file")
+            if path.stat().st_size > 64 * 1024 * 1024:
+                raise ValueError("Index exceeds 64 MiB")
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                payload["schema"] != 1
+                or payload["embedding"] != self.embed_cfg.model_name
+                or payload.get("embedding_revision") != self.embed_cfg.revision
+                or payload["normalize"] != self.embed_cfg.normalize_embeddings
+            ):
+                raise ValueError("Index schema or embedding configuration mismatch")
+            vectors = np.asarray(payload["vectors"], dtype=np.float32)
+            documents = payload["documents"]
+            if (
+                vectors.ndim != 2
+                or not 0 < vectors.shape[0] <= 10000
+                or not 0 < vectors.shape[1] <= 4096
+                or len(documents) != len(vectors)
+                or not np.isfinite(vectors).all()
+            ):
+                raise ValueError("Invalid index vectors or document count")
+            ids = {i: str(i) for i in range(len(documents))}
+            docstore = InMemoryDocstore(
+                {
+                    ids[i]: Document(page_content=doc["text"], metadata=doc["metadata"])
+                    for i, doc in enumerate(documents)
+                }
+            )
+            index = faiss.IndexFlatL2(vectors.shape[1])
+            index.add(vectors)
+            self._vectorstore = FAISS(self.embeddings, index, docstore, ids)
+            self.chunk_count = len(documents)
+        except FileNotFoundError as exc:
+            raise VectorStoreError(
+                f"No JSON index at {path}; rebuild from source documents"
+            ) from exc
+        except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+            raise VectorStoreError(
+                "Invalid persisted index; rebuild from source documents"
+            ) from exc
 
     def load_and_chunk_pdfs(self, pdf_paths: list[str]):
         """Deprecated alias for :meth:`load_and_chunk_documents`, kept so existing
@@ -316,15 +408,19 @@ class RAGPipeline:
             # FAISS returns L2 distance for normalized embeddings; convert
             # to a bounded [0,1]-ish similarity score for reporting.
             similarity = 1.0 / (1.0 + float(distance))
+            if similarity < self.retrieval_cfg.score_threshold:
+                continue
             retrieved.append(
                 RetrievedChunk(
                     text=doc.page_content,
                     source=doc.metadata.get("source", "unknown"),
                     page=doc.metadata.get("page"),
                     score=round(similarity, 4),
+                    document_id=doc.metadata.get("document_id"),
+                    passage_id=doc.metadata.get("passage_id"),
                 )
             )
-        logger.info("Retrieved %d chunk(s) for query: %.60s...", len(retrieved), question)
+        logger.info("Retrieved %d chunk(s)", len(retrieved))
         return retrieved
 
     def retrieve_evidence(self, question: str) -> list[RetrievedChunk]:
@@ -353,7 +449,9 @@ class RAGPipeline:
     # ------------------------------------------------------------------ #
     # Stage 6-7: Context injection + answer generation
     # ------------------------------------------------------------------ #
-    def answer(self, question: str, top_k: int | None = None) -> RAGResponse:
+    def answer(
+        self, question: str, top_k: int | None = None, *, controlled: bool = False
+    ) -> RAGResponse:
         """Run the full retrieve -> inject -> generate pipeline for a question.
 
         Args:
@@ -370,7 +468,10 @@ class RAGPipeline:
         overall_start = time.perf_counter()
 
         retrieval_start = time.perf_counter()
-        retrieved_chunks = self.retrieve(question, top_k=top_k)
+        try:
+            retrieved_chunks = self.retrieve(question, top_k=top_k)
+        except Exception as exc:  # noqa: BLE001
+            raise VectorStoreError("Generation-context retrieval failed") from exc
         retrieval_latency = time.perf_counter() - retrieval_start
 
         context_block = prompts.format_context_chunks([c.text for c in retrieved_chunks])
@@ -379,17 +480,20 @@ class RAGPipeline:
             context=context_block, question=question.strip()
         )
 
+        if controlled:
+            system_prompt, user_prompt = controlled_prompt(question.strip(), context_block)
         generation_start = time.perf_counter()
         try:
             answer_text = self.generator.generate(system_prompt, user_prompt)
         except Exception as exc:  # noqa: BLE001
-            logger.exception("RAG generation failed")
+            logger.warning("RAG generation failed (%s)", type(exc).__name__)
             raise LLMBackendError(str(exc)) from exc
         generation_latency = time.perf_counter() - generation_start
 
         overall_latency = time.perf_counter() - overall_start
-        prompt_tokens = _estimate_tokens(system_prompt + user_prompt)
-        completion_tokens = _estimate_tokens(answer_text)
+        prompt_tokens, completion_tokens, usage = generation_usage(
+            system_prompt, user_prompt, answer_text
+        )
 
         logger.info(
             "RAG answered in %.2fs (retrieval=%.2fs, generation=%.2fs, %d completion tokens)",
@@ -408,6 +512,12 @@ class RAGPipeline:
             generation_latency_seconds=generation_latency,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            system_prompt_sha256=text_hash(system_prompt),
+            user_prompt_sha256=text_hash(user_prompt),
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            context_sha256=text_hash(context_block),
+            usage=usage,
         )
 
 

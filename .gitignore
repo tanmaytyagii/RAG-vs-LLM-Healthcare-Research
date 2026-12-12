@@ -64,3 +64,11 @@ data/benchmarks/
 .coverage
 htmlcov/
 coverage.xml
+
+# Safe local index and private research configuration
+vectorstore/*.json
+.env.*
+!.env.example
+
+# Local validation corpora and plans. Never stage these inputs.
+.local-validation/

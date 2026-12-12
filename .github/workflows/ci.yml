@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -42,13 +45,17 @@ jobs:
       - name: Format check
         run: ruff format --check .
 
+      - name: Type-check protocol and artifact modules
+        if: matrix.python-version == '3.11'
+        run: make typecheck
+
       - name: Run tests
         # No API keys, no network access to any model provider. If a test ever needs
         # one, that test is wrong.
         env:
           LLM_BACKEND: ollama
           OLLAMA_BASE_URL: http://127.0.0.1:1   # unreachable on purpose
-        run: pytest tests/ -v --cov --cov-report=term-missing
+        run: python scripts/test_offline.py tests/ -v --cov --cov-report=term-missing
 
       - name: Verify no fabricated results are committed
         # The audit's standing guarantee, enforced on every push: results/ must contain
@@ -112,3 +119,33 @@ jobs:
                  tests/test_stats_analysis.py::TestSmallSampleEffectSize \
                  tests/test_integrity_check.py \
                  tests/test_file_utils.py::TestPathTraversal -v
+
+  retrieval:
+    name: Offline retrieval, artifacts and citation metadata
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -e '.[dev,integration,app]'
+      - run: python scripts/test_offline.py tests/test_research_upgrade.py tests/test_backends.py -v -rs
+      - name: Validate citation schema in an isolated tool environment
+        run: |
+          python -m venv "$RUNNER_TEMP/cff"
+          "$RUNNER_TEMP/cff/bin/pip" install cffconvert
+          "$RUNNER_TEMP/cff/bin/cffconvert" --validate
+
+  dependency-audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install --upgrade pip setuptools
+      - run: pip install -e '.[integration]' pip-audit
+      - run: pip-audit --local

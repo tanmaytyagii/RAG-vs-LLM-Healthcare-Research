@@ -97,3 +97,25 @@ docker-run: ## Open a shell in the image with results/ and data/ mounted
 		-v "$(PWD)/data:/app/data" \
 		-e OLLAMA_BASE_URL=http://host.docker.internal:11434 \
 		healthcare-rag-research:1.0.0 bash
+
+.PHONY: coverage integrity validate smoke-test report
+
+coverage: ## Run the offline test suite and report coverage
+	$(PY) scripts/test_offline.py --cov --cov-report=term-missing
+
+integrity: ## Run the research-integrity guard checks
+	$(PY) scripts/check_integrity.py
+
+validate: ## Validate dataset and configuration offline
+	$(PY) scripts/reproduce.py --check
+
+smoke-test: ## Exercise real FAISS and mocked generation with synthetic test fixtures
+	$(PY) scripts/test_offline.py tests/test_research_upgrade.py -k 'cli_offline or index_storage' -v
+
+report: ## Regenerate a saved run report with RUN_ID=...
+	$(PY) scripts/reproduce.py --report "$(RUN_ID)"
+
+.PHONY: typecheck
+
+typecheck: ## Type-check the protocol and artifact modules (requires mypy)
+	$(PY) -m mypy --follow-imports=skip --ignore-missing-imports --check-untyped-defs 		research.py run_artifacts.py annotations.py judge_evaluation.py

@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 import requests
@@ -33,8 +34,10 @@ import requests
 import config
 import prompts
 from logging_utils import get_logger
+from research import controlled_prompt, text_hash
 
 logger = get_logger(__name__)
+_USAGE: ContextVar[dict | None] = ContextVar("generation_usage", default=None)
 
 
 @dataclass
@@ -46,6 +49,12 @@ class LLMResponse:
     latency_seconds: float
     prompt_tokens: int
     completion_tokens: int
+
+    system_prompt_sha256: str | None = None
+    user_prompt_sha256: str | None = None
+    system_prompt: str | None = None
+    user_prompt: str | None = None
+    usage: dict | None = None
 
     @property
     def total_tokens(self) -> int:
@@ -64,6 +73,23 @@ def _estimate_tokens(text: str) -> int:
     token-usage figure to plot.
     """
     return max(1, len(text) // 4)
+
+
+def generation_usage(system_prompt: str, user_prompt: str, answer: str) -> tuple[int, int, dict]:
+    """Use a complete provider token pair or consistently tag the character estimate."""
+    usage = _USAGE.get() or {}
+    _USAGE.set(None)
+    if "prompt_eval_count" in usage and "eval_count" in usage:
+        return (
+            usage["prompt_eval_count"],
+            usage["eval_count"],
+            {**usage, "token_measurement": "provider"},
+        )
+    return (
+        _estimate_tokens(system_prompt + user_prompt),
+        _estimate_tokens(answer),
+        {**usage, "token_measurement": "character_approximation"},
+    )
 
 
 class BaselineLLM:
@@ -85,10 +111,35 @@ class BaselineLLM:
         )
         self._local_pipeline = None  # lazy-loaded only for backend == "local"
 
+    @property
+    def model_identity(self) -> tuple[str, str]:
+        name = self.cfg.ollama_model_name if self.cfg.backend == "ollama" else self.cfg.model_id
+        return self.cfg.backend, name
+
     # ------------------------------------------------------------------ #
     # Public API
     # ------------------------------------------------------------------ #
-    def answer(self, question: str) -> LLMResponse:
+    def resolved_digest(self) -> str | None:
+        """Query an Ollama tag without generating; other backends have no digest probe."""
+        if self.cfg.backend != "ollama":
+            return None
+        try:
+            response = requests.get(f"{self.cfg.ollama_base_url}/api/tags", timeout=5)
+            response.raise_for_status()
+            tag = self.cfg.ollama_model_name
+            names = {tag, f"{tag}:latest"} if ":" not in tag else {tag}
+            return next(
+                (
+                    model.get("digest")
+                    for model in response.json()["models"]
+                    if model.get("name") in names
+                ),
+                None,
+            )
+        except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError):
+            return None
+
+    def answer(self, question: str, *, controlled: bool = False) -> LLMResponse:
         """Generate a direct answer to `question` with no retrieval.
 
         Args:
@@ -106,17 +157,20 @@ class BaselineLLM:
 
         system_prompt = prompts.LLM_SYSTEM_PROMPT
         user_prompt = prompts.LLM_USER_TEMPLATE.format(question=question.strip())
+        if controlled:
+            system_prompt, user_prompt = controlled_prompt(question.strip())
 
         start = time.perf_counter()
         try:
             answer_text = self.generate(system_prompt, user_prompt)
         except Exception as exc:  # noqa: BLE001 - we re-raise as a typed error
-            logger.exception("Baseline LLM generation failed")
+            logger.warning("Baseline LLM generation failed (%s)", type(exc).__name__)
             raise LLMBackendError(str(exc)) from exc
         latency = time.perf_counter() - start
 
-        prompt_tokens = _estimate_tokens(system_prompt + user_prompt)
-        completion_tokens = _estimate_tokens(answer_text)
+        prompt_tokens, completion_tokens, usage = generation_usage(
+            system_prompt, user_prompt, answer_text
+        )
 
         logger.info(
             "Baseline LLM answered in %.2fs (%d completion tokens)",
@@ -130,6 +184,11 @@ class BaselineLLM:
             latency_seconds=latency,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            system_prompt_sha256=text_hash(system_prompt),
+            user_prompt_sha256=text_hash(user_prompt),
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            usage=usage,
         )
 
     def generate(self, system_prompt: str, user_prompt: str) -> str:
@@ -147,7 +206,14 @@ class BaselineLLM:
         Raises:
             LLMBackendError: If the configured backend is unknown or unreachable.
         """
-        return self._dispatch(system_prompt, user_prompt)
+        _USAGE.set(None)
+        try:
+            answer = self._dispatch(system_prompt, user_prompt)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+            raise LLMBackendError("Backend returned a malformed response") from exc
+        if not isinstance(answer, str) or not answer.strip():
+            raise LLMBackendError("Backend returned no answer text")
+        return answer
 
     # ------------------------------------------------------------------ #
     # Backend dispatch
@@ -179,6 +245,10 @@ class BaselineLLM:
                 "repeat_penalty": self.cfg.repetition_penalty,
             },
         }
+        if self.cfg.ollama_think is not None:
+            payload["think"] = self.cfg.ollama_think
+        if self.cfg.seed is not None:
+            payload["options"]["seed"] = self.cfg.seed
         try:
             resp = requests.post(url, json=payload, timeout=120)
             resp.raise_for_status()
@@ -189,6 +259,21 @@ class BaselineLLM:
                 f"Original error: {exc}"
             ) from exc
         data = resp.json()
+        usage = {
+            key: data[key]
+            for key in (
+                "prompt_eval_count",
+                "eval_count",
+                "load_duration",
+                "total_duration",
+                "eval_duration",
+                "prompt_eval_duration",
+            )
+            if type(data.get(key)) is int and data[key] >= 0
+        }
+        if isinstance(data.get("done_reason"), str):
+            usage["done_reason"] = data["done_reason"]
+        _USAGE.set(usage)
         return data.get("message", {}).get("content", "")
 
     def _call_hf_inference(self, system_prompt: str, user_prompt: str) -> str:
@@ -197,32 +282,41 @@ class BaselineLLM:
             raise LLMBackendError(
                 "HF_TOKEN environment variable is required for the hf_inference backend."
             )
-        url = f"https://api-inference.huggingface.co/models/{self.cfg.model_id}"
+        url = "https://router.huggingface.co/v1/chat/completions"
         headers = {"Authorization": f"Bearer {self.cfg.hf_token}"}
-        chat_text = (
-            f"<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n"
-            f"{system_prompt}<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n"
-            f"{user_prompt}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n"
-        )
         payload = {
-            "inputs": chat_text,
-            "parameters": {
-                "temperature": self.cfg.temperature,
-                "top_p": self.cfg.top_p,
-                "max_new_tokens": self.cfg.max_new_tokens,
-                "repetition_penalty": self.cfg.repetition_penalty,
-                "return_full_text": False,
-            },
+            "model": self.cfg.model_id,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": self.cfg.temperature,
+            "top_p": self.cfg.top_p,
+            "max_tokens": self.cfg.max_new_tokens,
+            "stream": False,
         }
         try:
             resp = requests.post(url, headers=headers, json=payload, timeout=120)
             resp.raise_for_status()
         except requests.RequestException as exc:
-            raise LLMBackendError(f"HF Inference API call failed: {exc}") from exc
+            raise LLMBackendError(
+                f"HF chat completion request failed ({type(exc).__name__})"
+            ) from exc
         data = resp.json()
-        if isinstance(data, list) and data and "generated_text" in data[0]:
-            return data[0]["generated_text"]
-        raise LLMBackendError(f"Unexpected HF Inference API response shape: {data}")
+        try:
+            answer = data["choices"][0]["message"]["content"]
+        except (TypeError, KeyError, IndexError) as exc:
+            raise LLMBackendError("Unexpected HF Inference API response shape") from exc
+        usage = data.get("usage") or {}
+        counts = {}
+        for field, name in (
+            ("prompt_tokens", "prompt_eval_count"),
+            ("completion_tokens", "eval_count"),
+        ):
+            if type(usage.get(field)) is int and usage[field] >= 0:
+                counts[name] = usage[field]
+        _USAGE.set(counts)
+        return answer
 
     def _call_local(self, system_prompt: str, user_prompt: str) -> str:
         """Run inference in-process via transformers. Requires `transformers`,
@@ -241,8 +335,13 @@ class BaselineLLM:
                 model=self.cfg.model_id,
                 torch_dtype=torch.float16,
                 device_map="auto",
+                revision=self.cfg.model_revision,
             )
 
+        if self.cfg.seed is not None:
+            from transformers import set_seed
+
+            set_seed(self.cfg.seed)
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},

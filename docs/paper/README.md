@@ -101,3 +101,9 @@ repository's wording is deliberately conservative pending that confirmation.
 The paper itself is not distributed here (see above), so a reader with only the repository
 cannot check the quotations in the table. They are drawn from the accepted manuscript and
 are cited by section so they can be verified against it.
+
+## Publication identifier
+
+The project owner supplied paper DOI `10.1109/iSmartComp69669.2026.11801337` and the [IEEE Xplore record](https://ieeexplore.ieee.org/document/11801337). Independent publication lookup was unavailable during this upgrade. [DOI link](https://doi.org/10.1109/iSmartComp69669.2026.11801337)
+
+On 12 December 2026 the IEEE-deposited [Crossref record](https://api.crossref.org/works/10.1109/iSmartComp69669.2026.11801337) confirmed the title, author order, event name, year and DOI. The DOI redirected to IEEE Xplore document 11801337. The full IEEE page was unavailable to the browser verifier.

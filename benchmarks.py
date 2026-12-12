@@ -70,8 +70,8 @@ BENCHMARKS: dict[str, BenchmarkSpec] = {
     ),
     "medqa": BenchmarkSpec(
         name="MedQA",
-        license="MIT",
-        redistributable=True,
+        license="Check terms for the particular dataset distribution",
+        redistributable=False,
         homepage="https://github.com/jind11/MedQA",
         citation="Jin et al. 2021, 'What Disease does this Patient Have?', Applied Sciences 11(14).",
         download_note="python scripts/download_dataset.py --dataset medqa",
@@ -125,7 +125,7 @@ def load_pubmedqa(path: Path | None = None, limit: int | None = None) -> list[Qu
     reference: a three-way label is not something a generated paragraph can be scored
     against by lexical overlap, and pretending otherwise would manufacture a metric.
     """
-    target = Path(path) if path else _dataset_dir("pubmedqa") / "ori_pqal.json"
+    target = benchmark_path("pubmedqa", path)
     if not target.exists():
         raise BenchmarkError(
             f"PubMedQA not found at {target}. Download it first:\n"
@@ -133,7 +133,12 @@ def load_pubmedqa(path: Path | None = None, limit: int | None = None) -> list[Qu
         )
     payload = json.loads(target.read_text(encoding="utf-8"))
     items: list[QuestionItem] = []
+    if not isinstance(payload, dict):
+        raise BenchmarkError("PubMedQA input must be an object keyed by question ID")
     for key, record in payload.items():
+        label = record.get("final_decision", record.get("FINAL_DECISION"))
+        if label is not None and label not in ("yes", "no", "maybe"):
+            raise BenchmarkError(f"Invalid PubMedQA decision for {key}")
         long_answer = record.get("LONG_ANSWER") or record.get("long_answer")
         items.append(
             QuestionItem(
@@ -142,6 +147,13 @@ def load_pubmedqa(path: Path | None = None, limit: int | None = None) -> list[Qu
                 reference_answer=long_answer if isinstance(long_answer, str) else None,
                 relevant_sources=[],
                 category="pubmedqa",
+                native_label=label,
+                allowed_labels=("yes", "no", "maybe"),
+                metadata={
+                    "source_id": key,
+                    "context": record.get("CONTEXTS") or record.get("contexts"),
+                    "pubmed_id": record.get("PUBMED_ID") or key,
+                },
             )
         )
         if limit and len(items) >= limit:
@@ -159,7 +171,7 @@ def load_medqa(path: Path | None = None, limit: int | None = None) -> list[Quest
     here. For MedQA specifically, prefer LLM-judge scoring — this is documented in
     ``docs/METRICS.md`` rather than hidden behind a number.
     """
-    target = Path(path) if path else _dataset_dir("medqa") / "test.jsonl"
+    target = benchmark_path("medqa", path)
     if not target.exists():
         raise BenchmarkError(
             f"MedQA not found at {target}. Download it first:\n"
@@ -172,13 +184,37 @@ def load_medqa(path: Path | None = None, limit: int | None = None) -> list[Quest
             if not line:
                 continue
             record = json.loads(line)
+            options = record.get("options") or {}
+            if isinstance(options, list):
+                normalized = {entry["key"]: entry["value"] for entry in options}
+                if len(normalized) != len(options):
+                    raise BenchmarkError(f"Duplicate MedQA option labels at line {index + 1}")
+                options = normalized
+            if not isinstance(options, dict) or any(
+                not isinstance(key, str)
+                or not key.strip()
+                or not isinstance(value, str)
+                or not value.strip()
+                for key, value in options.items()
+            ):
+                raise BenchmarkError(f"Invalid MedQA options at line {index + 1}")
+            label = record.get("answer_idx") or record.get("answer_label")
+            if label is not None and label not in options:
+                raise BenchmarkError(f"Invalid MedQA answer label at line {index + 1}")
             items.append(
                 QuestionItem(
-                    question_id=f"medqa_{index:05d}",
+                    question_id=str(record.get("id") or f"medqa_{index:05d}"),
                     question=record.get("question", ""),
                     reference_answer=record.get("answer"),
                     relevant_sources=[],
                     category="medqa",
+                    options=options,
+                    native_label=label,
+                    allowed_labels=tuple(options),
+                    metadata={
+                        "answer_idx": record.get("answer_idx"),
+                        "source": record.get("meta_info"),
+                    },
                 )
             )
             if limit and len(items) >= limit:
@@ -200,7 +236,15 @@ def load_bioasq(path: Path | None = None, limit: int | None = None) -> list[Ques
         raise BenchmarkError(f"BioASQ file not found: {target}")
 
     payload = json.loads(target.read_text(encoding="utf-8"))
-    questions = payload.get("questions", payload if isinstance(payload, list) else [])
+    questions = (
+        payload
+        if isinstance(payload, list)
+        else payload.get("questions")
+        if isinstance(payload, dict)
+        else None
+    )
+    if not isinstance(questions, list):
+        raise BenchmarkError("BioASQ input must be a list or an object with a questions list")
     items: list[QuestionItem] = []
     for index, record in enumerate(questions):
         ideal = record.get("ideal_answer")
@@ -213,6 +257,18 @@ def load_bioasq(path: Path | None = None, limit: int | None = None) -> list[Ques
                 reference_answer=ideal if isinstance(ideal, str) else None,
                 relevant_sources=[],
                 category=record.get("type", "bioasq"),
+                reference_sources=record.get("documents") or [],
+                reference_evidence=[
+                    snippet["text"]
+                    for snippet in record.get("snippets") or []
+                    if isinstance(snippet.get("text"), str)
+                ],
+                metadata={
+                    "exact_answer": record.get("exact_answer"),
+                    "ideal_answer": record.get("ideal_answer"),
+                    "snippets": record.get("snippets"),
+                    "version": record.get("version"),
+                },
             )
         )
         if limit and len(items) >= limit:
@@ -229,6 +285,18 @@ LOADERS: dict[str, Callable[..., list[QuestionItem]]] = {
 }
 
 
+def benchmark_path(name: str, path: Path | None = None) -> Path:
+    """Resolve the exact input consumed by a benchmark adapter."""
+    if path is not None:
+        return Path(path)
+    if name == "starter":
+        return config.HEALTHCARE_DATASET_CSV
+    filenames = {"pubmedqa": "ori_pqal.json", "medqa": "test.jsonl"}
+    if name not in filenames:
+        raise BenchmarkError(f"An explicit dataset path is required for {name!r}")
+    return _dataset_dir(name) / filenames[name]
+
+
 def load_benchmark(
     name: str, path: Path | None = None, limit: int | None = None
 ) -> list[QuestionItem]:
@@ -236,7 +304,25 @@ def load_benchmark(
     key = name.lower()
     if key not in LOADERS:
         raise BenchmarkError(f"Unknown benchmark {name!r}. Available: {', '.join(sorted(LOADERS))}")
-    return LOADERS[key](path=path, limit=limit)
+    if limit is not None and (type(limit) is not int or limit <= 0):
+        raise BenchmarkError("Question limit must be a positive integer")
+    try:
+        items = LOADERS[key](path=path)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise BenchmarkError(f"Invalid {key} input: {exc}") from exc
+    seen: set[str] = set()
+    for item in items:
+        if (
+            not item.question_id.strip()
+            or item.question_id in seen
+            or not isinstance(item.question, str)
+            or not item.question.strip()
+        ):
+            raise BenchmarkError(f"Invalid question or duplicate ID: {item.question_id!r}")
+        seen.add(item.question_id)
+    if not items:
+        raise BenchmarkError(f"Dataset {key!r} contains no eligible questions")
+    return items[:limit]
 
 
 def describe(name: str) -> BenchmarkSpec:

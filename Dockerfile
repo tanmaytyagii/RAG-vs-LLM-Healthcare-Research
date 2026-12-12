@@ -38,8 +38,7 @@ ENV PYTHONUNBUFFERED=1 \
     LLM_BACKEND=ollama \
     OLLAMA_BASE_URL=http://host.docker.internal:11434
 
-# git is needed so run manifests can record the commit SHA; build-essential is
-# required by some wheels on arm64.
+# Build tooling supports packages without prebuilt wheels. Source files are fingerprinted.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git build-essential curl \
     && rm -rf /var/lib/apt/lists/*
@@ -58,7 +57,7 @@ COPY . .
 RUN pip install --no-deps -e .
 
 # Fail the build if the suite does not pass: a broken image never ships.
-RUN pytest tests/ -q
+RUN python scripts/test_offline.py tests/ -q
 
 # Non-root by default.
 RUN useradd --create-home --uid 1000 researcher \

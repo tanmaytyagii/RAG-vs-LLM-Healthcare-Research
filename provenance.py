@@ -20,6 +20,7 @@ Two rules are enforced throughout this module:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -34,6 +35,8 @@ from typing import Any
 
 import config
 from logging_utils import get_logger
+from research import fingerprint
+from run_artifacts import atomic_json
 
 logger = get_logger(__name__)
 
@@ -121,8 +124,55 @@ def seed_everything(seed: int | None = None) -> int:
 # --------------------------------------------------------------------------- #
 # Environment capture
 # --------------------------------------------------------------------------- #
+def git_root_matches() -> bool:
+    """Prevent Git from borrowing a repository from a directory above the project."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=config.BASE_DIR,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        return Path(result.stdout.strip()).resolve() == config.BASE_DIR.resolve()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def git_branch() -> str | None:
+    if not git_root_matches():
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "branch", "--show-current"],
+            cwd=config.BASE_DIR,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        return result.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def source_snapshot_sha256(root: Path) -> str:
+    """Hash executable source and build configuration, excluding mutable run inputs."""
+    names = {"pyproject.toml", "requirements.txt", "Dockerfile", "Makefile"}
+    paths = {path for path in root.glob("*.py") if path.is_file()}
+    paths.update(path for path in (root / "scripts").glob("*.py") if path.is_file())
+    paths.update(root / name for name in names if (root / name).is_file())
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        digest.update(f"{fingerprint(path)}  {path.relative_to(root).as_posix()}\n".encode())
+    return digest.hexdigest()
+
+
 def git_commit() -> str | None:
     """Return the current git commit SHA, or None if it cannot be determined."""
+    if not git_root_matches():
+        return None
     try:
         out = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -143,9 +193,11 @@ def git_is_dirty() -> bool | None:
     A run produced from a dirty tree is not reproducible from its commit SHA alone, so
     this flag is recorded in every manifest.
     """
+    if not git_root_matches():
+        return None
     try:
         out = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "--no-optional-locks", "status", "--porcelain"],
             cwd=config.BASE_DIR,
             capture_output=True,
             text=True,
@@ -232,6 +284,9 @@ class RunManifest:
 
     # Free-form notes (e.g. "backend unavailable; generation arm not run")
     notes: list[str] = field(default_factory=list)
+    git_branch: str | None = None
+    source_snapshot_sha256: str | None = None
+    details: dict = field(default_factory=dict)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2, sort_keys=True)
@@ -239,7 +294,7 @@ class RunManifest:
     def write(self, directory: Path) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         target = directory / "manifest.json"
-        target.write_text(self.to_json(), encoding="utf-8")
+        atomic_json(target, asdict(self))
         logger.info("Wrote run manifest to %s", target)
         return target
 
@@ -293,6 +348,8 @@ def build_manifest(
         timestamp_utc=datetime.now(timezone.utc).isoformat(),
         git_commit=git_commit(),
         git_dirty=git_is_dirty(),
+        git_branch=git_branch(),
+        source_snapshot_sha256=source_snapshot_sha256(config.BASE_DIR),
         python_version=sys.version.split()[0],
         platform=platform.platform(),
         package_versions=package_versions(),

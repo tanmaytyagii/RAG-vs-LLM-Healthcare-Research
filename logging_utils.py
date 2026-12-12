@@ -9,6 +9,7 @@ consistent format to both stdout and a rotating log file.
 from __future__ import annotations
 
 import logging
+import os
 from logging.handlers import RotatingFileHandler
 
 import config
@@ -38,7 +39,12 @@ def get_logger(name: str) -> logging.Logger:
     stream_handler.setFormatter(formatter)
     logger.addHandler(stream_handler)
 
+    if os.environ.get("RAG_LOG_TO_FILE") != "1":
+        logger.propagate = False
+        return logger
+
     try:
+        config.LOG_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         file_handler = RotatingFileHandler(
             config.LOG_FILE, maxBytes=5_000_000, backupCount=3, encoding="utf-8"
         )

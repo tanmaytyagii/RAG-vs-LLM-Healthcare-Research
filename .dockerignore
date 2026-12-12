@@ -18,3 +18,8 @@ logs
 .env
 .DS_Store
 notebooks/.ipynb_checkpoints
+.env.*
+data/benchmarks
+data/sample_medical_papers/*.pdf
+data/sample_medical_papers/*.txt
+data/sample_medical_papers/corpus_manifest.json

@@ -51,13 +51,6 @@ EUTILS = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 ALI_NS = "{http://www.niso.org/schemas/ali/1.0/}"
 XLINK_NS = "{http://www.w3.org/1999/xlink}"
 
-#: Licence URL fragments that permit redistribution of the article text.
-ACCEPTABLE_LICENCE_PATTERNS = (
-    "creativecommons.org/licenses/by",
-    "creativecommons.org/publicdomain/zero",
-    "creativecommons.org/publicdomain/mark",
-)
-
 #: A small fixed PMCID set, so `--sample` produces the same corpus for everyone.
 #: These are resolved and licence-checked at fetch time like any other article; the
 #: pinned list only fixes *which* articles, not what they contain.
@@ -106,10 +99,13 @@ def efetch(pmc_ids: list[str]) -> bytes:
 
 def extract_licence(article: ET.Element) -> str | None:
     """Return the article's licence URL, or None when it cannot be determined."""
-    ref = article.find(f".//{ALI_NS}license_ref")
+    permissions = article.find("./front/article-meta/permissions")
+    if permissions is None:
+        return None
+    ref = permissions.find(f".//{ALI_NS}license_ref")
     if ref is not None and (ref.text or "").strip():
         return ref.text.strip()
-    licence = article.find(".//license")
+    licence = permissions.find(".//license")
     if licence is not None:
         uri = licence.find(f".//uri[@{XLINK_NS}href]")
         if uri is not None:
@@ -124,8 +120,20 @@ def extract_licence(article: ET.Element) -> str | None:
 def licence_is_acceptable(licence_url: str | None) -> bool:
     if not licence_url:
         return False
-    lowered = licence_url.lower()
-    return any(pattern in lowered for pattern in ACCEPTABLE_LICENCE_PATTERNS)
+    from urllib.parse import urlparse
+
+    url = urlparse(licence_url.strip())
+    return (
+        url.scheme in {"https", "http"}
+        and url.netloc.lower() in {"creativecommons.org", "www.creativecommons.org"}
+        and not url.query
+        and not url.fragment
+        and re.fullmatch(
+            r"/(?:licenses/by/(?:1\.0|2\.0|2\.5|3\.0|4\.0)|publicdomain/(?:zero|mark)/1\.0)/?",
+            url.path,
+        )
+        is not None
+    )
 
 
 def extract_text(article: ET.Element) -> str:
@@ -143,11 +151,13 @@ def parse_articles(xml_bytes: bytes) -> list[dict]:
     """Parse JATS XML into per-article records, keeping only redistributable ones."""
     root = ET.fromstring(xml_bytes)
     records: list[dict] = []
-    for article in root.findall(".//article"):
+    for article in [root] if root.tag == "article" else root.findall(".//article"):
         pmcid = None
         for article_id in article.findall(".//article-id"):
-            if article_id.get("pub-id-type") == "pmcid":
-                pmcid = (article_id.text or "").strip()
+            if article_id.get("pub-id-type") in {"pmcid", "pmc"}:
+                identifier = (article_id.text or "").strip().upper()
+                match = re.fullmatch(r"(?:PMC)?([0-9]+)", identifier)
+                pmcid = f"PMC{match[1]}" if match else None
                 break
         title_node = article.find(".//article-title")
         title = " ".join(title_node.itertext()).strip() if title_node is not None else ""
@@ -202,12 +212,17 @@ def write_corpus(records: list[dict], target_dir: Path) -> dict:
     entries = [
         entry
         for entry in previous.get("documents", [])
-        if (target_dir / entry["filename"]).exists()
+        if re.fullmatch(r"PMC[0-9]+\.txt", entry["filename"])
+        and (target_dir / entry["filename"]).is_file()
+        and not (target_dir / entry["filename"]).is_symlink()
     ]
     skipped = []
 
     for record in records:
-        if not record["acceptable"]:
+        if not re.fullmatch(r"PMC[0-9]+", record.get("pmcid") or ""):
+            skipped.append({"pmcid": None, "reason": "Invalid or missing PMC identifier"})
+            continue
+        if not record["acceptable"] or not licence_is_acceptable(record["licence"]):
             skipped.append(
                 {
                     "pmcid": record["pmcid"],
@@ -230,7 +245,10 @@ def write_corpus(records: list[dict], target_dir: Path) -> dict:
 
         filename = f"{record['pmcid']}.txt"
         payload = record["text"].encode("utf-8")
-        (target_dir / filename).write_bytes(payload)
+        path = target_dir / filename
+        if path.is_symlink():
+            raise ValueError("Refusing to replace a symlink in the corpus directory.")
+        path.write_bytes(payload)
         entries = [e for e in entries if e["filename"] != filename]
         entries.append(
             {
@@ -287,11 +305,15 @@ def verify_corpus(target_dir: Path) -> int:
         return 1
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     failures = 0
-    declared = {entry["filename"] for entry in manifest["documents"]}
+    sources = manifest["documents"]
+    if any(Path(entry["filename"]).name != entry["filename"] for entry in sources):
+        print("Corpus manifest contains a non-local filename.", file=sys.stderr)
+        return 1
+    declared = {entry["filename"] for entry in sources}
     untracked = [p.name for p in corpus_files(target_dir) if p.name not in declared]
     for entry in manifest["documents"]:
         path = target_dir / entry["filename"]
-        if not path.exists():
+        if not path.is_file() or path.is_symlink():
             print(f"MISSING  {entry['filename']}")
             failures += 1
             continue

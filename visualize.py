@@ -44,6 +44,9 @@ DEFAULT_CHARTS = (
     ("ungrounded_token_ratio", "ungrounded_token_ratio.png", "Ungrounded token ratio (0–1)"),
     ("safety_keyword_proxy", "safety_keyword_comparison.png", "Safety keyword screen (0–1)"),
     ("latency_seconds", "latency_comparison.png", "Latency (seconds)"),
+    ("native_correctness", "native_correctness.png", "Benchmark label correctness (0–1)"),
+    ("answered", "answer_coverage.png", "Answer coverage (0–1)"),
+    ("total_tokens", "token_usage.png", "Tokens (see measurement method)"),
     ("judge_factual_accuracy", "judge_factual_accuracy.png", "Judge factual accuracy (0–1)"),
 )
 
@@ -97,7 +100,7 @@ def _bar_chart(
     figure.text(
         0.5,
         0.01,
-        "Means only. See statistics.json for CIs and paired tests.",
+        "Available-case means. See statistics.json for paired comparisons.",
         ha="center",
         fontsize=7,
         style="italic",
@@ -111,6 +114,46 @@ def _bar_chart(
     plt.close(figure)
     logger.info("Saved chart: %s", target)
     return target
+
+
+def _paired_differences(frame: pd.DataFrame, out_dir: Path) -> list[Path]:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from stats_analysis import build_pairs
+
+    outputs = []
+    for metric, label in (
+        ("native_correctness", "Correctness"),
+        ("latency_seconds", "Latency (seconds)"),
+    ):
+        if metric not in frame:
+            continue
+        closed, rag, _, _ = build_pairs(frame, metric)
+        if not len(closed):
+            continue
+        figure, axis = plt.subplots(figsize=(6, 4))
+        axis.hist(
+            rag - closed,
+            bins=3 if metric == "native_correctness" else "auto",
+            color=COLOR_RAG,
+            edgecolor="white",
+        )
+        axis.axvline(0, color="black", linewidth=1)
+        axis.set(
+            title=f"Paired {label.lower()} differences (n={len(closed)})",
+            xlabel=f"{label}, RAG − LLM",
+            ylabel="Questions",
+        )
+        figure.tight_layout()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        target = out_dir / f"{metric}_paired_differences.png"
+        figure.savefig(target, dpi=150)
+        plt.close(figure)
+        outputs.append(target)
+    return outputs
 
 
 def generate_all_charts(run_id: str, metrics_csv: Path | None = None) -> list[Path]:
@@ -146,6 +189,7 @@ def generate_all_charts(run_id: str, metrics_csv: Path | None = None) -> list[Pa
         for metric, filename, ylabel in DEFAULT_CHARTS
     ]
     written = [p for p in generated if p is not None]
+    written.extend(_paired_differences(frame, paths["plots"]))
     logger.info("Generated %d chart(s) for run %s", len(written), run_id)
     return written
 

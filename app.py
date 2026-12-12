@@ -55,7 +55,7 @@ def get_rag_pipeline():
 
 
 def vectorstore_exists() -> bool:
-    return (config.VECTORSTORE_DIR / f"{config.RETRIEVAL_CONFIG.index_name}.faiss").exists()
+    return (config.VECTORSTORE_DIR / f"{config.RETRIEVAL_CONFIG.index_name}.json").exists()
 
 
 def fmt_metric(value) -> str:
@@ -69,7 +69,13 @@ def list_runs() -> list[str]:
     if not config.RUNS_DIR.exists():
         return []
     return sorted(
-        (p.name for p in config.RUNS_DIR.iterdir() if p.is_dir() and (p / "metrics.csv").exists()),
+        (
+            p.name
+            for p in config.RUNS_DIR.iterdir()
+            if p.is_dir()
+            and not p.is_symlink()
+            and ((p / "run_status.json").exists() or (p / "metrics.csv").exists())
+        ),
         reverse=True,
     )
 
@@ -88,8 +94,7 @@ st.sidebar.markdown(
     f"**Backend:** `{config.MODEL_CONFIG.backend}`  \n"
     f"**Generator:** `{config.MODEL_CONFIG.ollama_model_name if config.MODEL_CONFIG.backend == 'ollama' else config.MODEL_CONFIG.model_id}`  \n"
     f"**Embeddings:** `{config.EMBEDDING_CONFIG.model_name}`  \n"
-    f"**Generation top-k:** `{config.RETRIEVAL_CONFIG.top_k}`  \n"
-    f"**Evidence top-k:** `{config.RETRIEVAL_CONFIG.evidence_top_k}`"
+    f"**Generation top-k:** `{config.RETRIEVAL_CONFIG.top_k}`"
 )
 st.sidebar.divider()
 st.sidebar.warning("Research tool only — not medical advice, and not a certified medical device.")
@@ -115,10 +120,15 @@ if page == "📄 Corpus":
     )
     keep_copy = st.checkbox(
         f"Keep a copy in {config.SAMPLE_PAPERS_DIR.name}/",
-        value=True,
-        help="If unchecked, uploads are indexed from a temporary directory and then discarded.",
+        value=False,
+        help="The index stores passage text even when the original upload is discarded.",
     )
 
+    if uploaded_files and (
+        len(uploaded_files) > 20 or sum(f.size for f in uploaded_files) > 20_000_000
+    ):
+        st.error("Upload at most 20 files and 20 MB per ingestion.")
+        st.stop()
     if st.button("🔄 Ingest", type="primary", disabled=not uploaded_files):
         with temporary_upload_dir() as staging:
             saved_paths = []
@@ -126,12 +136,22 @@ if page == "📄 Corpus":
                 suffix = ".txt" if uploaded.name.lower().endswith(".txt") else ".pdf"
                 # Filename is untrusted: sanitize, then verify containment.
                 staged = safe_join(staging, uploaded.name, default_suffix=suffix)
+                if staged.exists():
+                    st.error("Two uploads resolve to the same filename.")
+                    st.stop()
                 staged.write_bytes(uploaded.getbuffer())
                 if keep_copy:
                     destination = safe_join(
                         config.SAMPLE_PAPERS_DIR, uploaded.name, default_suffix=suffix
                     )
-                    destination.write_bytes(staged.read_bytes())
+                    try:
+                        with destination.open("xb") as stream:
+                            stream.write(staged.read_bytes())
+                    except FileExistsError:
+                        st.error(
+                            "A corpus file has this name. Rename the upload or keep it temporary."
+                        )
+                        st.stop()
                     saved_paths.append(str(destination))
                 else:
                     saved_paths.append(str(staged))
@@ -256,21 +276,20 @@ elif page == "⚖️ Compare LLM vs RAG":
         "'not measured' — they are never estimated.",
     )
 
+    evidence = st.text_area("Independent reference evidence (optional)")
     if st.button("⚔️ Run Comparison", type="primary", disabled=not question.strip()):
         from evaluation import score_answer
         from llm_baseline import LLMBackendError
+        from rag_pipeline import VectorStoreError
 
-        if not vectorstore_exists():
-            st.warning("No index found; grounding metrics cannot be computed.")
-            evidence_texts: list[str] | None = None
-            rag = None
-        else:
-            rag = get_rag_pipeline()
-            if rag._vectorstore is None:
+        evidence_texts = [evidence.strip()] if evidence.strip() else None
+        rag = get_rag_pipeline() if vectorstore_exists() else None
+        if rag is not None and rag._vectorstore is None:
+            try:
                 rag.load_vectorstore()
-            with st.spinner("Retrieving shared evaluation evidence…"):
-                evidence_texts = [c.text for c in rag.retrieve_evidence(question)]
-            st.caption(f"Retrieved {len(evidence_texts)} evidence chunk(s) for scoring both arms.")
+            except VectorStoreError:
+                st.warning("The selected index is unavailable. Rebuild it from source documents.")
+                rag = None
 
         col_llm, col_rag = st.columns(2)
         llm_score = rag_score = None
@@ -279,7 +298,7 @@ elif page == "⚖️ Compare LLM vs RAG":
             st.subheader("🤖 Baseline LLM")
             try:
                 llm_result = get_baseline_llm().answer(question)
-                st.write(llm_result.answer)
+                st.text(llm_result.answer)
                 llm_score = score_answer(
                     run_id="interactive",
                     question_id="interactive",
@@ -302,7 +321,11 @@ elif page == "⚖️ Compare LLM vs RAG":
             else:
                 try:
                     rag_result = rag.answer(question)
-                    st.write(rag_result.answer)
+                    st.text(rag_result.answer)
+                    with st.expander("Retrieved passages and citation mapping"):
+                        for rank, passage in enumerate(rag_result.retrieved_chunks, 1):
+                            st.text(f"Source {rank} · {passage.source} · score {passage.score:.4f}")
+                            st.text(passage.text)
                     rag_score = score_answer(
                         run_id="interactive",
                         question_id="interactive",
@@ -370,6 +393,28 @@ elif page == "📊 Run Dashboard":
         run_id = st.selectbox("Run", runs)
         paths = config.run_paths(run_id)
 
+        from run_artifacts import read_jsonl
+
+        status_path = paths["dir"] / "run_status.json"
+        if status_path.exists():
+            status = json.loads(status_path.read_text(encoding="utf-8"))
+            st.caption(
+                f"Status: {status['status']} · Experiment: {status['experiment']} · Dataset: {status['dataset']}"
+            )
+            if status.get("fixture"):
+                st.warning("Synthetic test fixture. These outputs are not research evidence.")
+            ledger = read_jsonl(paths["dir"] / "attempts.jsonl")
+            latest = {(row["question_id"], row["arm"]): row for row in ledger}
+            if latest:
+                with st.expander("Attempt status by question and arm"):
+                    st.dataframe(pd.DataFrame(latest.values()), hide_index=True)
+            passages = read_jsonl(paths["dir"] / "retrieval_records.jsonl")
+            if passages:
+                with st.expander("Retrieval and citation records"):
+                    st.dataframe(pd.DataFrame(passages), hide_index=True)
+        else:
+            st.warning("Legacy run. No durable status is available.")
+
         manifest_path = paths["manifest"]
         if manifest_path.exists():
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -393,6 +438,9 @@ elif page == "📊 Run Dashboard":
         else:
             st.error("This run has no manifest.json; its provenance is unknown.")
 
+        if not paths["metrics_csv"].exists():
+            st.info("No scored outputs are available for this run.")
+            st.stop()
         frame = pd.read_csv(paths["metrics_csv"])
         st.subheader(f"Metrics — {len(frame)} scored answer(s)")
         from evaluation import aggregate_by_system
@@ -418,18 +466,18 @@ elif page == "📊 Run Dashboard":
                     ),
                     "wilcoxon_p": c["wilcoxon_p_value"],
                     "cohens_dz": c["cohens_dz"],
-                    "underpowered": c["underpowered"],
+                    "mcnemar_p": c.get("mcnemar_p_value"),
+                    "holm_p": c.get("holm_p_value"),
+                    "rank_biserial_r": c.get("rank_biserial_r"),
                 }
                 for c in stats_payload["comparisons"]
                 if c["n_valid_pairs"] > 0
             ]
             if rows:
                 st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-            if any(r["underpowered"] for r in rows):
-                st.warning(
-                    "Some comparisons are underpowered: the sample is too small to detect "
-                    "a moderate effect reliably. Treat those as descriptive only."
-                )
+            st.caption(
+                "Power is unassessed. Review the paired sample, exclusions, and target effect."
+            )
 
         plots_dir = paths["plots"]
         if plots_dir.exists():

@@ -1,44 +1,9 @@
-# Security Policy
+# Security policy
 
-## Scope
+Report suspected vulnerabilities privately to the maintainers through GitHub's private reporting mechanism when available. Include affected versions and reproduction details without attaching real patient data, secrets, or proprietary material.
 
-A research tool, not production software. Even so, `app.py` accepts file uploads and the
-scripts make network requests, so the following apply.
+The application never loads legacy FAISS pickle artifacts. It parses a bounded JSON format and constructs a new in-memory flat index from validated vectors. Rebuild earlier indexes from their original trusted documents. The experiment CLI uses a run-local index. The interactive index is local shared state within one installation.
 
-## Reporting a vulnerability
+Upload names are sanitized and contained. Use only rights-cleared PDFs and text, and follow upload and corpus limits. Run artifacts contain model outputs and may quote inputs. Keep them private until reviewed. Reference and passage retention requires explicit CLI opt-in. Logging defaults to console and retrieval logs omit question text.
 
-Email **e23cseu1448@bennett.edu.in** with "SECURITY" in the subject. Please include a
-description, reproduction steps, and the affected file and version. Please do not open a
-public issue for an unfixed vulnerability.
-
-Expect an acknowledgement within 7 days. As an academic project maintained alongside
-coursework, remediation timelines are best-effort.
-
-## Known security-relevant design decisions
-
-- **Uploaded filenames are untrusted** and are sanitized by `file_utils.sanitize_filename`
-  before any filesystem use, then staged in a private `tempfile` directory. This replaced
-  a path-traversal issue found in the pre-publication audit, where an upload path was
-  built as `Path("/tmp") / uploaded_file.name` (see
-  [REPOSITORY_AUDIT.md](docs/REPOSITORY_AUDIT.md) §5). Regression tests live in
-  `tests/test_file_utils.py::TestPathTraversal`.
-- **FAISS indexes are deserialized with `allow_dangerous_deserialization=True`**, which
-  pickles. **Only load an index you built yourself.** A malicious index file can execute
-  code on load. Do not load indexes from untrusted sources.
-- **Credentials come from the environment**, never from source. `.env` is gitignored.
-  `HF_TOKEN` is the only secret the project reads.
-- **PDF parsing** uses `pypdf` on user-supplied files; malformed PDFs are a known class of
-  parser risk. Ingest only documents you trust.
-
-## Deployment warning
-
-`app.py` is built for local, single-user research use. It has **no authentication, no
-authorization, no rate limiting and no upload size enforcement beyond Streamlit's
-defaults**. Do not expose it to an untrusted network without putting those in front of it.
-
-## Out of scope
-
-Model outputs are not a security boundary. Hallucinated, biased or unsafe medical content
-is a known and documented limitation ([MODEL_CARD.md](docs/MODEL_CARD.md)), not a
-vulnerability. **This software is not a medical device and must not be used for clinical
-decision-making.**
+Retrieved documents and model output are untrusted. They are not given access to tools or shell commands. Prompts cannot guarantee immunity to instruction-following attacks embedded in a source. The app is intended for trusted local users. Restrict file and dashboard access and keep dependencies current.

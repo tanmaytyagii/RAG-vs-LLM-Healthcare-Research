@@ -29,7 +29,9 @@ reported as partial; it is never padded out to look complete.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from random import Random
+from time import perf_counter
 
 import pandas as pd
 
@@ -38,6 +40,8 @@ from evaluation import ScoredResponse, score_answer
 from llm_baseline import BaselineLLM, LLMBackendError
 from logging_utils import get_logger
 from rag_pipeline import RAGPipeline, VectorStoreError
+from research import EXPERIMENTS, citation_resolution, retrieval_at_k, task_question
+from run_artifacts import RunArtifacts, utc_now
 
 logger = get_logger(__name__)
 
@@ -55,6 +59,16 @@ class QuestionItem:
     reference_answer: str | None = None
     relevant_sources: list[str] = field(default_factory=list)
     category: str | None = None
+    native_label: str | None = None
+    options: dict[str, str] = field(default_factory=dict)
+    allowed_labels: tuple[str, ...] = ()
+    reference_evidence: list[str] = field(default_factory=list)
+    reference_sources: list[str] = field(default_factory=list)
+    gold_facts: list[str] = field(default_factory=list)
+    answerable: bool | None = None
+    metadata: dict = field(default_factory=dict)
+    document_judgments: dict[str, int] = field(default_factory=dict)
+    passage_judgments: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -97,11 +111,12 @@ def load_dataset(csv_path=None) -> list[QuestionItem]:
     path = csv_path or config.HEALTHCARE_DATASET_CSV
     if not pd.io.common.file_exists(path):
         raise ExperimentError(f"Dataset not found: {path}")
-    frame = pd.read_csv(path)
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
     if "question" not in frame.columns:
         raise ExperimentError(f"{path} has no 'question' column.")
 
     items: list[QuestionItem] = []
+    seen: set[str] = set()
     for index, row in frame.iterrows():
         raw_sources = row.get("relevant_sources")
         sources: list[str] = []
@@ -109,15 +124,20 @@ def load_dataset(csv_path=None) -> list[QuestionItem]:
             separator = ";" if ";" in raw_sources else ","
             sources = [s.strip() for s in raw_sources.split(separator) if s.strip()]
         reference = row.get("reference_answer")
+        question_id = (row.get("question_id") or f"q{index:04d}").strip()
+        question = row["question"]
+        if not question_id or question_id in seen or not question.strip():
+            raise ExperimentError(f"Invalid or duplicate question at CSV row {index + 2}")
+        seen.add(question_id)
         items.append(
             QuestionItem(
-                question_id=str(row.get("question_id") or f"q{index:04d}"),
-                question=str(row["question"]),
+                question_id=question_id,
+                question=question,
                 reference_answer=str(reference)
                 if isinstance(reference, str) and reference.strip()
                 else None,
                 relevant_sources=sources,
-                category=str(row["category"]) if "category" in frame.columns else None,
+                category=row.get("category") or None,
             )
         )
     logger.info("Loaded %d question(s) from %s", len(items), path)
@@ -133,6 +153,12 @@ def run_paired_experiment(
     use_llm_judge: bool = False,
     strict: bool = False,
     require_evidence: bool = True,
+    experiment: str = "legacy",
+    task: str = "open",
+    seed: int | None = None,
+    artifacts: RunArtifacts | None = None,
+    judge: BaselineLLM | None = None,
+    retain_inputs: bool = False,
 ) -> ExperimentOutcome:
     """Execute both arms over ``items`` and score them against shared evidence.
 
@@ -150,8 +176,26 @@ def run_paired_experiment(
     Raises:
         ExperimentError: If the experiment cannot start.
     """
+    if experiment not in (*EXPERIMENTS, "legacy"):
+        raise ExperimentError("Unknown experiment mode")
+    if task not in ("open", "native") or (task == "native" and experiment != "controlled"):
+        raise ExperimentError("Native label tasks require controlled mode")
+    if task == "native" and any(not item.native_label for item in items):
+        raise ExperimentError("Each selected native-task question must have an official label")
     llm = llm or BaselineLLM()
-    rag = rag or RAGPipeline()
+    rag = rag or RAGPipeline(generator=llm)
+    if experiment == "controlled" and getattr(llm, "cfg", None) != getattr(
+        rag.generator, "cfg", None
+    ):
+        raise ExperimentError("Controlled mode requires matching generation settings")
+    if use_llm_judge and experiment != "legacy":
+        if judge is None or any(
+            judge.model_identity == generator.model_identity for generator in (llm, rag.generator)
+        ):
+            raise ExperimentError("Provide a distinct judge model for an independent evaluation")
+    rng = Random(seed if seed is not None else config.EVALUATION_CONFIG.random_seed)
+    alternate_order = rng.choice((False, True))
+    execution_order = 0
 
     outcome = ExperimentOutcome(
         run_id=run_id,
@@ -183,93 +227,194 @@ def run_paired_experiment(
         )
     outcome.evidence_available = evidence_available
 
-    for item in items:
-        # 1. Shared evaluation evidence, retrieved once per question.
-        evidence_texts: list[str] | None = None
-        if evidence_available:
+    for question_position, item in enumerate(items):
+        evidence_texts = item.reference_evidence or None
+        if experiment == "legacy" and evidence_available:
             try:
-                evidence_texts = [c.text for c in rag.retrieve_evidence(item.question)]
+                evidence_texts = [chunk.text for chunk in rag.retrieve_evidence(item.question)]
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Evidence retrieval failed for %s: %s", item.question_id, exc)
                 outcome.failures.append(
                     {
                         "question_id": item.question_id,
                         "stage": "evidence_retrieval",
-                        "error": str(exc),
+                        "error": type(exc).__name__,
                     }
                 )
 
-        # 2. Baseline arm — generated WITHOUT the evidence above.
-        try:
-            llm_response = llm.answer(item.question)
-            outcome.results.append(
-                score_answer(
+        question = task_question(item, task)
+        order = ("LLM", "RAG")
+        if experiment != "legacy" and (question_position % 2 == alternate_order):
+            order = order[::-1]
+        for arm in order:
+            attempt = {"question_id": item.question_id, "arm": arm, "attempt": 1}
+            if arm == "RAG" and not evidence_available:
+                if artifacts:
+                    artifacts.append("attempts", {**attempt, "status": "skipped"})
+                continue
+            execution_order += 1
+            attempt.update(execution_order=execution_order, started_utc=utc_now())
+            if artifacts:
+                artifacts.append("attempts", {**attempt, "status": "running"})
+            stage = "generation"
+            response = None
+            try:
+                generator = llm if arm == "LLM" else rag
+                response = (
+                    generator.answer(question, controlled=True)
+                    if experiment == "controlled"
+                    else generator.answer(question)
+                )
+                chunks = getattr(response, "retrieved_chunks", None)
+                if artifacts:
+                    artifacts.append(
+                        "raw_outputs",
+                        {
+                            **attempt,
+                            "answer": response.answer,
+                            "system_prompt_sha256": getattr(response, "system_prompt_sha256", None),
+                            "user_prompt_sha256": getattr(response, "user_prompt_sha256", None),
+                            "context_sha256": getattr(response, "context_sha256", None),
+                            **(
+                                {
+                                    "system_prompt": getattr(response, "system_prompt", None),
+                                    "user_prompt": getattr(response, "user_prompt", None),
+                                }
+                                if retain_inputs
+                                else {}
+                            ),
+                            "usage": getattr(response, "usage", None),
+                            "latency_seconds": response.latency_seconds,
+                        },
+                    )
+                    for rank, chunk in enumerate(chunks or (), 1):
+                        record = asdict(chunk)
+                        if not retain_inputs:
+                            record.pop("text")
+                        artifacts.append(
+                            "retrieval_records",
+                            {
+                                **attempt,
+                                "rank": rank,
+                                "citation": f"Source {rank}",
+                                **record,
+                            },
+                        )
+                    if retain_inputs:
+                        artifacts.append(
+                            "scoring_inputs",
+                            {
+                                **attempt,
+                                "question": item.question,
+                                "reference_evidence": evidence_texts,
+                                "reference_answer": item.reference_answer,
+                                "gold_facts": item.gold_facts,
+                                "native_label": item.native_label,
+                                "answerable": item.answerable,
+                                "document_judgments": item.document_judgments,
+                                "passage_judgments": item.passage_judgments,
+                            },
+                        )
+                stage = "scoring"
+                scoring_started = perf_counter()
+                row = score_answer(
                     run_id=run_id,
                     question_id=item.question_id,
                     question=item.question,
-                    system="LLM",
-                    answer=llm_response.answer,
+                    system=arm,
+                    answer=response.answer,
                     evidence=evidence_texts,
                     reference_answer=item.reference_answer,
-                    retrieved_sources=None,  # the baseline performs no retrieval
-                    relevant_sources=item.relevant_sources or None,
-                    latency_seconds=llm_response.latency_seconds,
-                    generation_latency_seconds=llm_response.latency_seconds,
-                    prompt_tokens=llm_response.prompt_tokens,
-                    completion_tokens=llm_response.completion_tokens,
-                    use_llm_judge=use_llm_judge,
+                    retrieved_sources=getattr(response, "source_list", None),
+                    relevant_sources=item.relevant_sources if experiment == "legacy" else None,
+                    latency_seconds=response.latency_seconds,
+                    retrieval_latency_seconds=getattr(response, "retrieval_latency_seconds", None),
+                    generation_latency_seconds=getattr(
+                        response, "generation_latency_seconds", response.latency_seconds
+                    ),
+                    prompt_tokens=response.prompt_tokens,
+                    completion_tokens=response.completion_tokens,
+                    use_llm_judge=use_llm_judge and experiment == "legacy",
                     judge=llm,
                     strict=strict,
+                    native_label=item.native_label if task == "native" else None,
+                    answerable=item.answerable,
+                    standardized_abstention=experiment == "controlled",
                 )
-            )
-        except LLMBackendError as exc:
-            logger.warning("LLM arm failed for %s: %s", item.question_id, exc)
-            outcome.failures.append(
-                {"question_id": item.question_id, "stage": "llm_generation", "error": str(exc)}
-            )
-
-        # 3. RAG arm — generated WITH retrieved context.
-        if not evidence_available:
-            continue
-        try:
-            rag_response = rag.answer(item.question)
-            outcome.results.append(
-                score_answer(
-                    run_id=run_id,
-                    question_id=item.question_id,
-                    question=item.question,
-                    system="RAG",
-                    answer=rag_response.answer,
-                    evidence=evidence_texts,  # identical to the baseline's
-                    reference_answer=item.reference_answer,
-                    retrieved_sources=rag_response.source_list,
-                    relevant_sources=item.relevant_sources or None,
-                    latency_seconds=rag_response.latency_seconds,
-                    retrieval_latency_seconds=rag_response.retrieval_latency_seconds,
-                    generation_latency_seconds=rag_response.generation_latency_seconds,
-                    prompt_tokens=rag_response.prompt_tokens,
-                    completion_tokens=rag_response.completion_tokens,
-                    use_llm_judge=use_llm_judge,
-                    judge=llm,
-                    strict=strict,
+                usage = getattr(response, "usage", None) or {}
+                row.token_measurement = usage.get("token_measurement", "character_approximation")
+                if chunks is not None and experiment != "legacy":
+                    row.citation_resolution = citation_resolution(row.answer, len(chunks))
+                    for prefix, identifiers, judgments in (
+                        (
+                            "retrieval",
+                            [chunk.document_id or chunk.source for chunk in chunks],
+                            item.document_judgments,
+                        ),
+                        (
+                            "passage",
+                            [chunk.passage_id for chunk in chunks if chunk.passage_id],
+                            item.passage_judgments,
+                        ),
+                    ):
+                        k = rag.retrieval_cfg.top_k
+                        for name, value in retrieval_at_k(identifiers, judgments, k).items():
+                            setattr(row, f"{prefix}_{name}", value)
+            except (LLMBackendError, VectorStoreError, ValueError) as exc:
+                failed_stage = "retrieval" if isinstance(exc, VectorStoreError) else stage
+                failure = {
+                    "question_id": item.question_id,
+                    "stage": f"{arm.lower()}_{failed_stage}",
+                    "error": type(exc).__name__,
+                }
+                outcome.failures.append(failure)
+                logger.warning(
+                    "Question %s arm %s failed at %s (%s)",
+                    item.question_id,
+                    arm,
+                    failed_stage,
+                    type(exc).__name__,
                 )
-            )
-        except LLMBackendError as exc:
-            logger.warning("RAG arm failed for %s: %s", item.question_id, exc)
-            outcome.failures.append(
-                {"question_id": item.question_id, "stage": "rag_generation", "error": str(exc)}
-            )
+                if artifacts:
+                    artifacts.append(
+                        "attempts",
+                        {
+                            **attempt,
+                            "ended_utc": utc_now(),
+                            "status": "unscorable" if stage == "scoring" else "failed",
+                            "error_category": type(exc).__name__,
+                            "failed_stage": failed_stage,
+                            "generation_outcome": "completed" if response else "unavailable",
+                            "retrieval_outcome": (
+                                "failed"
+                                if failed_stage == "retrieval"
+                                else "completed"
+                                if arm == "RAG" and response
+                                else None
+                            ),
+                            "scoring_outcome": "failed" if stage == "scoring" else None,
+                        },
+                    )
+                continue
+            outcome.results.append(row)
+            if artifacts:
+                artifacts.append(
+                    "attempts",
+                    {
+                        **attempt,
+                        "ended_utc": utc_now(),
+                        "status": "completed",
+                        "generation_outcome": "completed",
+                        "retrieval_outcome": "completed" if arm == "RAG" else None,
+                        "scoring_outcome": "completed",
+                        "scoring_seconds": perf_counter() - scoring_started,
+                    },
+                )
+    if use_llm_judge and experiment != "legacy" and judge is not None:
+        from judge_evaluation import evaluate_judge
 
-    if outcome.failures:
-        outcome.notes.append(
-            f"{len(outcome.failures)} generation failure(s). Affected questions produced "
-            "no row and were not substituted with any value."
+        evaluate_judge(
+            outcome.results, items, judge, rng=rng, artifacts=artifacts, retain_inputs=retain_inputs
         )
-    logger.info(
-        "Run %s: %d scored row(s), %d failure(s) across %d question(s).",
-        run_id,
-        len(outcome.results),
-        len(outcome.failures),
-        len(items),
-    )
+    if outcome.failures:
+        outcome.notes.append(f"{len(outcome.failures)} recorded stage failure(s).")
     return outcome
