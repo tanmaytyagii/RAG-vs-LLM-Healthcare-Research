@@ -306,15 +306,12 @@ checks that `score_answer` never compares `system` outside its argument validati
 `*_proxy`/`*_ratio` functions never return a numeric literal, and that no module reaches
 into `_dispatch`. Layer 3 is the behavioural suite, which remains the actual guarantee.
 
-**The paper↔code framing was checked against the paper, not assumed.** Section III is
-titled "Methodology: Survey-Based Comparative Framework"; Section III-D describes
-normalizing values "from the selected papers" and encoding qualitative ratings as
-0.9/0.75/0.5/0.25 where studies reported no figure; Table II is captioned "Aggregated…
-(Normalized Scores)" and Section IV-A calls it "averaged across multiple studies". The
-survey framing is well supported and is retained, now with citations so a reader can check
-it. **One sentence in Section III runs the other way** — "comparing the results of LLMs
-and RAGs using healthcare PDFs" — and is flagged in `docs/paper/README.md` for author
-confirmation rather than resolved unilaterally.
+**The paper’s reported comparisons are survey-derived.** Section III describes study
+selection and conversion of quantitative results and qualitative assessments to a common
+scale. Section IV and the corresponding tables summarize the surveyed findings. The
+repository’s separately executed experiments use their own provenance and scoring.
+[IEEE paper, Sections III–IV](https://doi.org/10.1109/iSmartComp69669.2026.11801337) ·
+[Paper and software scope](paper/README.md)
 
 ## 9. Recommended next steps
 
