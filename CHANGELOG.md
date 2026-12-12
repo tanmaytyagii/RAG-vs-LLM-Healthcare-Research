@@ -14,3 +14,4 @@
 - Added structured JATS bibliography filtering, section-aware chunking, audited context selection, and symmetric answer-language and format diagnostics.
 - Ran four separately identified PubMedQA development ablations. Preserved strict-format failures and the historical pilot. See the development report for measured context and latency observations.
 - Added versioned native output contracts, first-attempt native outcome accounting, and opt-in Ollama provider-response retention.
+- Synchronized the owner-confirmed software creator order across citation, package, and archival metadata. Preserved the IEEE paper citation and its author order.

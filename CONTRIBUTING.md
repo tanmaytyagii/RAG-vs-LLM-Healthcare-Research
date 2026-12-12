@@ -59,6 +59,10 @@ open an issue with the "Methodological concern" label. **These get priority over
 requests.** The audit that produced the current design started with exactly that kind of
 observation, and the repository is better for it.
 
+## Attribution
+
+[CITATION.cff](CITATION.cff) records the software creators and the published IEEE paper citation. [Software creator credits](README.md#software-creators)
+
 ## Licence
 
 Contributions are accepted under the [MIT Licence](LICENSE).

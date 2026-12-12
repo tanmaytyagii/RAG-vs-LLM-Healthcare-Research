@@ -11,8 +11,8 @@ requires-python = ">=3.10"
 license = { file = "LICENSE" }
 authors = [
     { name = "Tanmay Tyagi", email = "e23cseu1448@bennett.edu.in" },
-    { name = "Ashok Kumar Rai", email = "ashokkumarrai@bennett.edu.in" },
     { name = "Khushi Saroha", email = "e23cseu1446@bennett.edu.in" },
+    { name = "Ashok Kumar Rai", email = "ashokkumarrai@bennett.edu.in" },
     { name = "Rohan Sharma", email = "e23cseu1460@bennett.edu.in" },
     { name = "Jallipalli Pramod", email = "e23cseu2325@bennett.edu.in" },
 ]

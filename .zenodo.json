@@ -1,0 +1,51 @@
+{
+  "title": "Evaluating RAG and LLM Architectures for Evidence-Grounded Healthcare AI — companion implementation",
+  "upload_type": "software",
+  "description": "Research software for paired comparisons of retrieval-augmented and closed-book language models on healthcare question answering. Controlled runs share generation settings and scoring rules, with separate retrieval evidence and scoring references. The software records native output validation, paired statistics and checksummed run artifacts. It accompanies an IEEE literature survey.",
+  "creators": [
+    {
+      "name": "Tyagi, Tanmay",
+      "affiliation": "School of Computer Science and Technology, Bennett University, Uttar Pradesh, India",
+      "orcid": "0009-0004-9929-4025"
+    },
+    {
+      "name": "Saroha, Khushi",
+      "affiliation": "Bennett University",
+      "orcid": "0009-0008-3915-7466"
+    },
+    {
+      "name": "Rai, Ashok Kumar",
+      "affiliation": "Bennett University"
+    },
+    {
+      "name": "Sharma, Rohan",
+      "affiliation": "Bennett University"
+    },
+    {
+      "name": "Pramod, Jallipalli",
+      "affiliation": "Bennett University"
+    }
+  ],
+  "license": "mit",
+  "access_right": "open",
+  "keywords": [
+    "retrieval-augmented generation",
+    "large language models",
+    "healthcare AI",
+    "evaluation methodology",
+    "reproducibility"
+  ],
+  "version": "2.0.0",
+  "related_identifiers": [
+    {
+      "identifier": "10.1109/iSmartComp69669.2026.11801337",
+      "relation": "isSupplementTo",
+      "scheme": "doi"
+    },
+    {
+      "identifier": "https://github.com/tanmaytyagii/RAG-vs-LLM-Healthcare-Research",
+      "relation": "isDerivedFrom",
+      "scheme": "url"
+    }
+  ]
+}

@@ -10,6 +10,10 @@ Local release candidate for the healthcare QA evaluation harness associated with
 - Structured JATS preprocessing can exclude bibliographies. Section-aware chunks and optional deduplication and context budgets record the selection policy and resource outcomes.
 - The offline suite, research-integrity checks and audited index loading run without model downloads. The dashboard reads saved analyses.
 
+## Software credits and paper citation
+
+The software creators and published IEEE paper citation are recorded in [CITATION.cff](../CITATION.cff). [Software creator list](../README.md#software-creators) · [Published paper citation](../README.md#published-paper-citation)
+
 ## Migration
 
 Rebuild indexes from the original rights-cleared corpus. The current index uses validated JSON storage. Legacy FAISS pickle metadata cannot be loaded and should never be deserialized to migrate it.
