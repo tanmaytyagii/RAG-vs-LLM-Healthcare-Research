@@ -110,3 +110,12 @@ The first release candidate adds paired controlled and practical experiment mode
 Suggested GitHub description: Reproducible paired evaluation of retrieval-augmented and closed-book language models for healthcare question answering.
 
 Suggested topics: retrieval-augmented-generation, healthcare-ai, medical-question-answering, llm-evaluation, faiss, reproducible-research, research-software.
+
+
+## Post-pilot release candidate
+
+Adds structured JATS cleaning, section-aware passage provenance, bounded context selection and output diagnostics. Includes a real frozen development ablation and a checksum-backed comparison view. The strict native format failed on every observed answer in that development exercise. Neither the exploratory pilot nor this ablation establishes factual or clinical validity. Hosted CI, owner review and any required container validation remain release gates.
+
+Suggested description: Auditable paired evaluation of closed-book and retrieval-augmented language models for healthcare questions.
+
+Suggested topics: retrieval-augmented-generation, llm-evaluation, healthcare-ai, medical-question-answering, faiss, reproducible-research.

@@ -91,6 +91,7 @@ class RAGResponse:
     user_prompt: str | None = None
     context_sha256: str | None = None
     usage: dict | None = None
+    raw_answer: str | None = None
     context_decisions: list[dict] = field(default_factory=list)
     context_units: int | None = None
     context_unit: str | None = None
@@ -659,6 +660,7 @@ class RAGPipeline:
             user_prompt=user_prompt,
             context_sha256=text_hash(context_block),
             usage=usage,
+            raw_answer=answer_text,
             context_decisions=decisions,
             context_units=context_units,
             context_unit=self._context_unit if context_units is not None else None,

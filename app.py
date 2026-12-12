@@ -454,6 +454,52 @@ elif page == "📊 Run Dashboard":
             if preprocessing := details.get("corpus_preprocessing"):
                 with st.expander("Corpus preprocessing and excluded sections"):
                     st.dataframe(pd.DataFrame(preprocessing), hide_index=True)
+            plan = details.get("development_plan_sha256")
+            if plan and details.get("run_kind") == "development":
+                siblings = []
+                for candidate in runs:
+                    directory = config.run_paths(candidate)["dir"]
+                    candidate_manifest = directory / "manifest.json"
+                    if (
+                        not candidate_manifest.is_file()
+                        or not (directory / "artifact_checksums.json").is_file()
+                    ):
+                        continue
+                    candidate_details = json.loads(
+                        candidate_manifest.read_text(encoding="utf-8")
+                    ).get("details", {})
+                    if candidate_details.get("development_plan_sha256") == plan:
+                        siblings.append(directory)
+                if len(siblings) > 1:
+                    from scripts.summarize_development import summarize
+
+                    with st.expander("Development ablation comparison"):
+                        try:
+                            comparison = summarize(siblings)
+                        except (OSError, ValueError, KeyError) as exc:
+                            st.warning(
+                                f"Could not compare the saved ablations ({type(exc).__name__})."
+                            )
+                        else:
+                            observations = pd.DataFrame(
+                                [
+                                    {
+                                        "Ablation": variant,
+                                        "RAG correct": row["RAG"]["correct"],
+                                        "RAG scored": row["RAG"]["n_scored"],
+                                        "Closed-book correct": row["LLM"]["correct"],
+                                        "Closed-book scored": row["LLM"]["n_scored"],
+                                        "RAG prompt tokens": row["RAG"]["mean_prompt_tokens"],
+                                        "RAG wall seconds": row["RAG"]["mean_wall_s"],
+                                    }
+                                    for variant, row in comparison.items()
+                                ]
+                            ).set_index("Ablation")
+                            st.dataframe(observations)
+                            st.bar_chart(observations[["RAG prompt tokens"]])
+                            st.caption(
+                                "Observed development runs sharing the same frozen plan. These are not held-out results."
+                            )
             st.subheader("Provenance")
             c1, c2, c3, c4 = st.columns(4)
             c1.metric("Questions", manifest.get("dataset_num_questions") or "—")

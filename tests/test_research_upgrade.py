@@ -148,14 +148,14 @@ def test_provenance_rejects_parent_git(tmp_path, monkeypatch):
     assert provenance.git_is_dirty() is None
 
 
-@pytest.mark.parametrize("fail", [False, True])
-def test_cli_offline_faiss_workflow(tmp_path, monkeypatch, fail):
+@pytest.mark.parametrize("failure", [None, "backend", "blank"])
+def test_cli_offline_faiss_workflow(tmp_path, monkeypatch, failure):
     pytest.importorskip("faiss")
     pytest.importorskip("langchain_community")
     pytest.importorskip("langchain_text_splitters")
     from langchain_core.embeddings import Embeddings
 
-    from llm_baseline import BaselineLLM, LLMBackendError
+    from llm_baseline import BaselineLLM, EmptyModelAnswer, LLMBackendError
     from rag_pipeline import RAGPipeline
     from scripts import reproduce
 
@@ -187,8 +187,10 @@ def test_cli_offline_faiss_workflow(tmp_path, monkeypatch, fail):
 
     def generate(self, system, user):
         calls.append((system, user))
-        if fail:
+        if failure == "backend":
             raise LLMBackendError("Synthetic failure")
+        if failure == "blank":
+            raise EmptyModelAnswer(" ")
         return "Synthetic output."
 
     monkeypatch.setattr(BaselineLLM, "generate", generate)
@@ -213,10 +215,10 @@ def test_cli_offline_faiss_workflow(tmp_path, monkeypatch, fail):
             "--test-fixture",
         ],
     )
-    assert reproduce.main() == int(fail)
+    assert reproduce.main() == int(failure is not None)
     (directory,) = runs.iterdir()
     assert json.loads((directory / "run_status.json").read_text())["status"] == (
-        "failed" if fail else "complete"
+        "failed" if failure else "complete"
     )
     assert len(calls) == 2 and calls[0][0] == calls[1][0]
     assert sum("orchid context" in user for _, user in calls) == 1
@@ -225,12 +227,22 @@ def test_cli_offline_faiss_workflow(tmp_path, monkeypatch, fail):
     )
     content = (directory / "comparison_report.md").read_text()
     assert "Selected questions: 1" in content
-    assert ("LLM failed: 1" if fail else "LLM completed: 1") in content
+    states = {None: "completed", "backend": "failed", "blank": "unscorable"}
+    assert f"LLM {states[failure]}: 1" in content
+    if failure == "blank":
+        records = [
+            json.loads(line) for line in (directory / "raw_outputs.jsonl").read_text().splitlines()
+        ]
+        assert len(records) == 2
+        assert all(
+            record["answer"] == " " and record["answer_flags"] == ["empty_answer"]
+            for record in records
+        )
     monkeypatch.setattr("sys.argv", ["reproduce", "--report", directory.name, "--no-figures"])
     assert reproduce.main() == 0
     assert len(calls) == 2
 
-    if not fail:
+    if not failure:
         from annotations import export_blind
         from run_artifacts import rescore
 

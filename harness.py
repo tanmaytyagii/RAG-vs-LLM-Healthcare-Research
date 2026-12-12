@@ -282,6 +282,11 @@ def run_paired_experiment(
                         {
                             **attempt,
                             "answer": response.answer,
+                            "raw_answer": (
+                                response.raw_answer
+                                if getattr(response, "raw_answer", None) is not None
+                                else response.answer
+                            ),
                             "system_prompt_sha256": getattr(response, "system_prompt_sha256", None),
                             "user_prompt_sha256": getattr(response, "user_prompt_sha256", None),
                             "context_sha256": getattr(response, "context_sha256", None),

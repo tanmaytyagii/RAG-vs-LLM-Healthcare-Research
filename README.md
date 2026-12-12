@@ -21,8 +21,10 @@ Two genuine local runs verified the pipeline. A five-question exploratory pilot 
 flowchart LR
     Q[Same question] --> L[Closed-book generation]
     Q --> R[FAISS retrieval]
-    C[Corpus and passage IDs] --> R
-    R --> G[RAG generation]
+    C[Raw JATS, PDF or TXT] --> X[Versioned extraction and section chunks]
+    X --> R
+    R --> Ctx[Ranked context selection and budget]
+    Ctx --> G[RAG generation]
     R --> T[Retrieval records]
     E[Independent labels and references] --> S[Shared answer scoring]
     L --> S
@@ -62,7 +64,7 @@ streamlit run app.py
 
 The starter set is for smoke tests. For benchmark-native label scoring, supply a licensed local MedQA or PubMedQA file, select `--experiment controlled --task native`, and record `--split` and `--revision`. Native refers to answer format and labels. Input context and retrieval can differ from the upstream protocol. BioASQ supports open-ended evaluation from authorized local files. [Data card](docs/DATA_CARD.md)
 
-The final offline suite passed 199 tests with 79% statement coverage on macOS arm64. Each run stores status, attempts, provenance, answers, retrieval records, and reports where available. Use `--retain-inputs` only when licenses permit keeping the excerpts. [Human evaluation](docs/HUMAN_EVALUATION.md)
+Current validation and coverage are recorded in the [optimization report](docs/POST_PILOT_OPTIMIZATION_REPORT.md). Each run stores status, attempts, provenance, answers, retrieval records, and reports where available. Use `--retain-inputs` only when licenses permit keeping the excerpts. [Human evaluation](docs/HUMAN_EVALUATION.md)
 
 ## Project map and citation
 
@@ -76,3 +78,5 @@ The final offline suite passed 199 tests with 79% statement coverage on macOS ar
 | `tests/`, `.github/workflows/` | Offline tests, integrity invariants, and CI |
 
 Use [`CITATION.cff`](CITATION.cff) for software and paper citations. [Tanmay Tyagi ORCID](https://orcid.org/0009-0004-9929-4025) · [Khushi Saroha ORCID](https://orcid.org/0009-0008-3915-7466). Software contributor roles follow the project's attribution records. [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT software license](LICENSE)
+
+The post-pilot release candidate adds JATS bibliography filtering, optional section-aware chunking, auditable context budget decisions and answer-format diagnostics. A separate three-question PubMedQA development exercise completed all four ablations. Every output failed the prespecified single-label format. See the [development observations](docs/DEVELOPMENT_ABLATION_REPORT.md) for retrieval and cost measurements.

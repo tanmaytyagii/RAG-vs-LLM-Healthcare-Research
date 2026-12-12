@@ -18,3 +18,13 @@ When licensed inputs were retained, `--rescore RUN_ID` verifies the saved inputs
 For the tested macOS arm64 Python 3.11 offline environment, install with `python -m pip install -c constraints/offline-macos-arm64-py311.txt -e '.[dev,integration,app]'`. The constraints cover the offline test and visualization environment. Pin actual generation weights, embeddings, runtime libraries and dataset revisions separately for each formal run.
 
 The verified local Ollama pilot used `--no-thinking` for both arms, seed 42, zero temperature, a 512-token output cap, and a pinned cached MiniLM revision. Opt-in licensed retention includes exact rendered prompts. Controlled pilot outcomes and artifact checks are documented in the [final validation report](FINAL_VALIDATION_REPORT.md).
+
+To compare the four saved native-label development runs without generation or artifact writes:
+
+~~~bash
+python scripts/summarize_development.py \
+  results/runs/20261212T175805Z_73809c results/runs/20261212T175822Z_cf843a \
+  results/runs/20261212T175836Z_2daa51 results/runs/20261212T175849Z_4a7883
+~~~
+
+The source plan and exact local corpus are outside Git in `.local-validation/development/`. Do not rerun a historical run under its ID. The Git-tracked development report records the source revision, plan provenance, run IDs and aggregate observations.

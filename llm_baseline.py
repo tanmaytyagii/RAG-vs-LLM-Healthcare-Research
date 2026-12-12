@@ -55,6 +55,7 @@ class LLMResponse:
     system_prompt: str | None = None
     user_prompt: str | None = None
     usage: dict | None = None
+    raw_answer: str | None = None
 
     @property
     def total_tokens(self) -> int:
@@ -207,6 +208,7 @@ class BaselineLLM:
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             usage=usage,
+            raw_answer=answer_text,
         )
 
     def generate(self, system_prompt: str, user_prompt: str) -> str:

@@ -187,3 +187,11 @@ def test_pdf_fallback_with_mock_extractor(tmp_path, monkeypatch):
     assert [chunk.page_content for chunk in chunks] == ["Substantive paragraph."]
     assert rag.preprocessing_records[0]["method"] == "heuristic_reference_tail"
     assert rag.preprocessing_records[0]["excluded_types"] == {"references": 1}
+
+
+def test_answer_wrapper_retains_provider_whitespace(monkeypatch):
+    provider = BaselineLLM()
+    monkeypatch.setattr(provider, "_dispatch", lambda *args: "  yes\n")
+    response = provider.answer("Fixture?")
+    assert response.answer == "yes"
+    assert response.raw_answer == "  yes\n"
